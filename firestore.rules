@@ -43,9 +43,22 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidSubcategoryItem(item) {
+      return item is map
+        && item.keys().hasAll(['id', 'name', 'percentage'])
+        && item.keys().hasOnly(['id', 'name', 'percentage'])
+        && isValidId(item.id)
+        && item.name is string
+        && item.name.size() >= 1
+        && item.name.size() <= 32
+        && item.percentage is number
+        && item.percentage >= 0
+        && item.percentage <= 100;
+    }
+
     function isValidJar(data, jarId) {
       return data.keys().hasAll(['id', 'name', 'icon', 'color', 'percentage', 'balance', 'order', 'recordedAt', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'name', 'icon', 'color', 'percentage', 'balance', 'order', 'recordedAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'icon', 'color', 'percentage', 'balance', 'order', 'recordedAt', 'subcategories', 'createdAt', 'updatedAt'])
         && data.id is string
         && data.id == jarId
         && isValidId(data.id)
@@ -70,6 +83,11 @@ service cloud.firestore {
         && data.order <= 100000
         && data.recordedAt is number
         && data.recordedAt > 0
+        && (!('subcategories' in data) || (
+          data.subcategories is list
+          && data.subcategories.size() <= 20
+          && (data.subcategories.size() == 0 || isValidSubcategoryItem(data.subcategories[0]))
+        ))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -156,7 +174,7 @@ service cloud.firestore {
         allow update: if isValidCodeHash(codeHash)
           && isValidId(jarId)
           && isValidJar(incoming(), jarId)
-          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'icon', 'color', 'percentage', 'balance', 'order', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'icon', 'color', 'percentage', 'balance', 'order', 'subcategories', 'updatedAt'])
           && incoming().id == existing().id
           && incoming().recordedAt == existing().recordedAt
           && incoming().createdAt == existing().createdAt

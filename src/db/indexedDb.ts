@@ -197,6 +197,20 @@ export function validateBackupPayload(raw: unknown): BackupPayload {
     if (typeof item.id !== 'string' || typeof item.name !== 'string') {
       throw new Error(`Frasco sin identificador o nombre válido en la posición ${idx + 1}.`);
     }
+    const subcategories = Array.isArray(item.subcategories)
+      ? item.subcategories
+          .slice(0, 20)
+          .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+          .map((s, sIdx) => ({
+            id: typeof s.id === 'string' && s.id.trim() ? s.id.trim() : `sub_${idx}_${sIdx}`,
+            name: typeof s.name === 'string' ? s.name.trim().slice(0, 32) : 'Subcategoría',
+            percentage:
+              typeof s.percentage === 'number' && Number.isFinite(s.percentage)
+                ? Math.max(0, Math.min(100, s.percentage))
+                : 0,
+          }))
+      : undefined;
+
     return {
       id: item.id,
       name: item.name,
@@ -206,6 +220,7 @@ export function validateBackupPayload(raw: unknown): BackupPayload {
       balance: typeof item.balance === 'number' && Number.isFinite(item.balance) ? roundCents(item.balance) : 0,
       createdAt: typeof item.createdAt === 'number' ? item.createdAt : Date.now() + idx,
       order: typeof item.order === 'number' ? item.order : idx,
+      ...(subcategories ? { subcategories } : {}),
     };
   });
 

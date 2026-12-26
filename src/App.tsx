@@ -48,6 +48,7 @@ import type {
   IncomeAllocation,
   Jar,
   JarIconId,
+  JarSubcategory,
   Transaction,
 } from './types';
 import { createId, getTodayISO, roundCents } from './utils/format';
@@ -333,6 +334,20 @@ export default function App() {
       if (session) void syncInBackground(syncSaveJar(session.codeHash, created, true));
       showToast(`Frasco «${data.name}» creado.`);
     }
+  };
+
+  const handleSaveSubcategories = async (jarId: string, subcategories: JarSubcategory[]) => {
+    const target = jars.find((j) => j.id === jarId);
+    if (!target) return;
+    const updated: Jar = { ...target, subcategories };
+    await saveJar(updated);
+    setJars((prev) => sortJars(prev.map((j) => (j.id === jarId ? updated : j))));
+    if (session) void syncInBackground(syncSaveJar(session.codeHash, updated, false));
+    showToast(
+      subcategories.length > 0
+        ? `Subcategorías de «${target.name}» guardadas.`
+        : `Subcategorías eliminadas de «${target.name}».`
+    );
   };
 
   const handleConfirmDeleteJar = async () => {
@@ -721,6 +736,7 @@ export default function App() {
                 setTransferModalOpen(true);
               }}
               onDeleteTransaction={(tx) => setTxToDelete(tx)}
+              onSaveSubcategories={(subs) => void handleSaveSubcategories(selectedJar.id, subs)}
             />
           ) : activeTab === 'home' ? (
             <HomeScreen

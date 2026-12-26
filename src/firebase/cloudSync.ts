@@ -29,6 +29,15 @@ function clampStr(value: string, maxLen: number): string {
   return value.trim().slice(0, maxLen);
 }
 
+function sanitizeSubcategories(subcategories: Jar['subcategories']) {
+  if (!Array.isArray(subcategories)) return undefined;
+  return subcategories.slice(0, 20).map((sub, idx) => ({
+    id: sanitizeId(sub.id || `sub_${Date.now()}_${idx}`),
+    name: clampStr(sub.name, 32) || 'Subcategoría',
+    percentage: Math.max(0, Math.min(100, Number.isFinite(sub.percentage) ? sub.percentage : 0)),
+  }));
+}
+
 function toCloudJarCreatePayload(jar: Jar) {
   const id = sanitizeId(jar.id);
   const name = clampStr(jar.name, 40) || 'Frasco';
@@ -41,8 +50,9 @@ function toCloudJarCreatePayload(jar: Jar) {
   );
   const order = Math.max(0, Math.min(100_000, Number.isFinite(jar.order) ? Math.floor(jar.order) : 0));
   const recordedAt = Number.isFinite(jar.createdAt) && jar.createdAt > 0 ? jar.createdAt : Date.now();
+  const subcategories = sanitizeSubcategories(jar.subcategories);
 
-  return {
+  const payload: Record<string, unknown> = {
     id,
     name,
     icon,
@@ -54,6 +64,10 @@ function toCloudJarCreatePayload(jar: Jar) {
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
+  if (subcategories !== undefined) {
+    payload.subcategories = subcategories;
+  }
+  return payload;
 }
 
 function toCloudJarUpdatePayload(jar: Jar) {
@@ -66,8 +80,9 @@ function toCloudJarUpdatePayload(jar: Jar) {
     Math.min(1_000_000_000_000, Number.isFinite(jar.balance) ? roundCents(jar.balance) : 0)
   );
   const order = Math.max(0, Math.min(100_000, Number.isFinite(jar.order) ? Math.floor(jar.order) : 0));
+  const subcategories = sanitizeSubcategories(jar.subcategories);
 
-  return {
+  const payload: Record<string, unknown> = {
     name,
     icon,
     color,
@@ -76,6 +91,10 @@ function toCloudJarUpdatePayload(jar: Jar) {
     order,
     updatedAt: serverTimestamp(),
   };
+  if (subcategories !== undefined) {
+    payload.subcategories = subcategories;
+  }
+  return payload;
 }
 
 function toCloudTransactionPayload(tx: Transaction) {
@@ -180,6 +199,15 @@ export async function fetchCloudAccount(codeHash: string): Promise<CloudAccountD
     const jarsSnap = await getDocs(query(collection(db, accountPath, 'jars'), limit(200)));
     const jars: Jar[] = jarsSnap.docs.map((d) => {
       const data = d.data();
+      const subcategories = Array.isArray(data.subcategories)
+        ? data.subcategories
+            .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+            .map((s, idx) => ({
+              id: String(s.id ?? `sub_${idx}`),
+              name: String(s.name ?? 'Subcategoría'),
+              percentage: typeof s.percentage === 'number' ? s.percentage : 0,
+            }))
+        : undefined;
       return {
         id: String(data.id ?? d.id),
         name: String(data.name ?? 'Frasco'),
@@ -189,6 +217,7 @@ export async function fetchCloudAccount(codeHash: string): Promise<CloudAccountD
         balance: typeof data.balance === 'number' ? roundCents(data.balance) : 0,
         order: typeof data.order === 'number' ? data.order : 0,
         createdAt: typeof data.recordedAt === 'number' ? data.recordedAt : Date.now(),
+        ...(subcategories ? { subcategories } : {}),
       };
     });
 

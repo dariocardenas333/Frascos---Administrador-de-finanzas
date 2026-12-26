@@ -64,6 +64,10 @@
         "recordedAt": {
           "type": "number"
         },
+        "subcategories": {
+          "type": "array",
+          "description": "Optional bounded list of jar subcategories distributing the jar balance (max 20 items)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"

@@ -20,6 +20,12 @@ export type JarIconId =
   | 'book-open'
   | 'wallet';
 
+export interface JarSubcategory {
+  id: string;
+  name: string;
+  percentage: number;
+}
+
 export interface Jar {
   id: string;
   name: string;
@@ -29,6 +35,7 @@ export interface Jar {
   balance: number;
   createdAt: number;
   order: number;
+  subcategories?: JarSubcategory[];
 }
 
 export type TransactionType = 'income' | 'expense' | 'transfer' | 'initial';

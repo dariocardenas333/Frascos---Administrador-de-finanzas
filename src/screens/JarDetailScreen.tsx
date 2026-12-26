@@ -3,13 +3,18 @@ import {
   ArrowLeft,
   ArrowLeftRight,
   ArrowUpRight,
+  Layers,
   Pencil,
+  Plus,
   Trash2,
 } from 'lucide-react';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { JarVisual } from '../components/JarVisual';
-import type { Jar, Transaction } from '../types';
+import { SubcategoriesModal } from '../components/SubcategoriesModal';
+import type { Jar, JarSubcategory, Transaction } from '../types';
 import { formatARS, formatDateES, formatPercent, roundCents } from '../utils/format';
+
+const SUB_COLORS = ['#10B981', '#7C6DF0', '#38BDF8', '#F59E0B', '#FB7185', '#14B8A6', '#A78BFA', '#FB923C'];
 
 interface JarDetailScreenProps {
   jar: Jar;
@@ -22,6 +27,7 @@ interface JarDetailScreenProps {
   onAddExpense: () => void;
   onTransfer: () => void;
   onDeleteTransaction: (tx: Transaction) => void;
+  onSaveSubcategories: (subcategories: JarSubcategory[]) => void;
 }
 
 interface JarMovementItem {
@@ -43,7 +49,38 @@ export function JarDetailScreen({
   onAddExpense,
   onTransfer,
   onDeleteTransaction,
+  onSaveSubcategories,
 }: JarDetailScreenProps) {
+  const [subModalOpen, setSubModalOpen] = useState(false);
+
+  const subcategoryAmounts = useMemo(() => {
+    const subs = jar.subcategories ?? [];
+    const positiveBalance = Math.max(0, jar.balance);
+    const totalCents = Math.round(positiveBalance * 100);
+    if (subs.length === 0 || totalCents === 0) {
+      return subs.map((s) => ({ ...s, amount: 0 }));
+    }
+    const raw = subs.map((s) => {
+      const exact = (totalCents * Math.max(0, s.percentage)) / 100;
+      const base = Math.floor(exact);
+      return { sub: s, base, rem: exact - base };
+    });
+    const pctSum = raw.reduce((a, b) => a + b.sub.percentage, 0);
+    if (Math.abs(pctSum - 100) < 0.01) {
+      let diff = totalCents - raw.reduce((a, b) => a + b.base, 0);
+      const sorted = raw
+        .map((item, idx) => ({ idx, rem: item.rem, pct: item.sub.percentage }))
+        .filter((x) => x.pct > 0)
+        .sort((a, b) => b.rem - a.rem);
+      let cursor = 0;
+      while (diff > 0 && sorted.length > 0) {
+        raw[sorted[cursor % sorted.length].idx].base += 1;
+        diff -= 1;
+        cursor += 1;
+      }
+    }
+    return raw.map((r) => ({ ...r.sub, amount: r.base / 100 }));
+  }, [jar.balance, jar.subcategories]);
   const { items, totalIn, totalOut, netTransfers } = useMemo(() => {
     const list: JarMovementItem[] = [];
     let incomeSum = 0;
@@ -215,6 +252,80 @@ export function JarDetailScreen({
         </div>
       </section>
 
+      {/* Subcategorías section */}
+      <section className="rounded-2xl bg-[#12151E] border border-white/8 p-5 space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <Layers className="w-4 h-4 text-indigo-300 shrink-0" />
+            <h2 className="text-base font-semibold text-[#F2F4F8] truncate">Subcategorías</h2>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setSubModalOpen(true)}
+            className="min-h-[36px] inline-flex items-center gap-1.5 px-3 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/25 text-xs font-medium text-indigo-200 transition-colors whitespace-nowrap shrink-0"
+          >
+            {subcategoryAmounts.length === 0 ? (
+              <>
+                <Plus className="w-3.5 h-3.5" />
+                <span>Añadir subcategorías</span>
+              </>
+            ) : (
+              <>
+                <Pencil className="w-3.5 h-3.5" />
+                <span>Gestionar</span>
+              </>
+            )}
+          </button>
+        </div>
+
+        {subcategoryAmounts.length === 0 ? (
+          <p className="text-xs text-[#98A0B3] leading-relaxed">
+            Dividí el dinero de «{jar.name}» en porcentajes internos (por ejemplo: comida, alquiler, servicios o repuestos).
+          </p>
+        ) : (
+          <div className="space-y-3.5">
+            {/* Segmented distribution bar */}
+            <div className="h-2 w-full rounded-full bg-white/[0.08] overflow-hidden flex gap-[2px]">
+              {subcategoryAmounts.map((sub, idx) => (
+                <div
+                  key={sub.id}
+                  className="h-full first:rounded-l-full last:rounded-r-full transition-all duration-300"
+                  style={{
+                    width: `${Math.min(100, sub.percentage)}%`,
+                    backgroundColor: SUB_COLORS[idx % SUB_COLORS.length],
+                  }}
+                />
+              ))}
+            </div>
+
+            {/* Subcategory rows */}
+            <div className="divide-y divide-white/6 rounded-xl bg-[#0E1119] border border-white/6 overflow-hidden">
+              {subcategoryAmounts.map((sub, idx) => {
+                const dotColor = SUB_COLORS[idx % SUB_COLORS.length];
+                return (
+                  <div key={sub.id} className="flex items-center gap-3 px-3.5 py-3">
+                    <span
+                      className="w-2.5 h-2.5 rounded-full shrink-0"
+                      style={{ backgroundColor: dotColor }}
+                    />
+                    <div className="flex-1 min-w-0">
+                      <p className="text-sm font-medium text-[#F2F4F8] truncate">{sub.name}</p>
+                      <p className="text-[11px] text-[#7C849B] tabular-nums">
+                        {formatPercent(sub.percentage)} de «{jar.name}»
+                      </p>
+                    </div>
+                    <span className="text-sm font-semibold font-mono tabular-nums text-emerald-400 shrink-0">
+                      {formatARS(sub.amount)}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </section>
+
       {/* Movements for this jar */}
       <section>
         <h2 className="text-base font-semibold text-[#F2F4F8] mb-3">
@@ -277,6 +388,13 @@ export function JarDetailScreen({
           </div>
         )}
       </section>
+
+      <SubcategoriesModal
+        open={subModalOpen}
+        onClose={() => setSubModalOpen(false)}
+        jar={jar}
+        onSave={onSaveSubcategories}
+      />
     </div>
   );
 }
