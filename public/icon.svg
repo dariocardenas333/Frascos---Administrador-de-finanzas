@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="112" fill="#0A0C0B" />
+  <rect x="20" y="20" width="472" height="472" rx="96" stroke="#10B981" stroke-opacity="0.22" stroke-width="4" />
+  <!-- Jar lid -->
+  <rect x="176" y="108" width="160" height="36" rx="14" fill="#10B981" />
+  <rect x="192" y="144" width="128" height="22" rx="6" fill="#064E3B" />
+  <!-- Jar body -->
+  <path
+    d="M158 182C158 168.745 168.745 158 182 158H330C343.255 158 354 168.745 354 182V352C354 381.823 329.823 406 300 406H212C182.177 406 158 381.823 158 352V182Z"
+    fill="#111815"
+    stroke="#34D399"
+    stroke-width="14"
+  />
+  <!-- Liquid level inside jar -->
+  <path
+    d="M170 282C196 270 226 274 256 286C286 298 316 296 342 282V352C342 375.196 323.196 394 300 394H212C188.804 394 170 375.196 170 352V282Z"
+    fill="#10B981"
+    fill-opacity="0.88"
+  />
+  <!-- Subtle glass shine -->
+  <rect x="190" y="196" width="14" height="62" rx="7" fill="#FFFFFF" fill-opacity="0.18" />
+  <!-- Subtle coin mark -->
+  <circle cx="256" cy="336" r="24" fill="#0A0C0B" fill-opacity="0.24" />
+</svg>

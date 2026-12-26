@@ -1,0 +1,6 @@
+{
+  "name": "Frascos",
+  "description": "Administración financiera personal basada en el método de los seis frascos, completamente personalizable y lista para usarse sin conexión.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

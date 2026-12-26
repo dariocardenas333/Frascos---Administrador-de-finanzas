@@ -1,0 +1,800 @@
+import {
+  ArrowLeftRight,
+  BarChart3,
+  Plus,
+  PlusCircle,
+  Settings,
+  Wallet,
+} from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { ConfirmDialog } from './components/ConfirmDialog';
+import { ExpenseModal } from './components/ExpenseModal';
+import { IncomeModal } from './components/IncomeModal';
+import { JarFormModal } from './components/JarFormModal';
+import { OfflineBanner } from './components/OfflineBanner';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { QuickAddSheet } from './components/QuickAddSheet';
+import { TransferModal } from './components/TransferModal';
+import { createClassicStarterJars } from './constants/jars';
+import {
+  commitTransactionAndJars,
+  deleteJarById,
+  loadInitialData,
+  removeTransactionAndRevertJars,
+  replaceAllData,
+  saveAllJars,
+  saveJar,
+  validateBackupPayload,
+} from './db/indexedDb';
+import { HistoryScreen } from './screens/HistoryScreen';
+import { HomeScreen } from './screens/HomeScreen';
+import { JarDetailScreen } from './screens/JarDetailScreen';
+import { SettingsScreen } from './screens/SettingsScreen';
+import { StatsScreen } from './screens/StatsScreen';
+import type {
+  AppTab,
+  BackupPayload,
+  IncomeAllocation,
+  Jar,
+  JarIconId,
+  Transaction,
+} from './types';
+import { createId, getTodayISO, roundCents } from './utils/format';
+
+function sortTransactions(list: Transaction[]): Transaction[] {
+  return [...list].sort((a, b) => {
+    if (a.date !== b.date) return b.date.localeCompare(a.date);
+    return b.createdAt - a.createdAt;
+  });
+}
+
+function sortJars(list: Jar[]): Jar[] {
+  return [...list].sort((a, b) => a.order - b.order || a.createdAt - b.createdAt);
+}
+
+function JarNavIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className={className}>
+      <path d="M8 4h8" />
+      <path d="M9 4v2.5c-2 .8-3 2.5-3 4.8V17a4 4 0 0 0 4 4h4a4 4 0 0 0 4-4v-5.7c0-2.3-1-4-3-4.8V4" />
+      <path d="M7.5 14h9" />
+    </svg>
+  );
+}
+
+const NAV_ITEMS: { id: AppTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  { id: 'home', label: 'Frascos', icon: JarNavIcon },
+  { id: 'history', label: 'Movimientos', icon: ArrowLeftRight },
+  { id: 'stats', label: 'Estadísticas', icon: BarChart3 },
+  { id: 'settings', label: 'Ajustes', icon: Settings },
+];
+
+export default function App() {
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [jars, setJars] = useState<Jar[]>([]);
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [activeTab, setActiveTab] = useState<AppTab>('home');
+  const [selectedJarId, setSelectedJarId] = useState<string | null>(null);
+
+  // Toast feedback
+  const [toast, setToast] = useState<string | null>(null);
+
+  // Modals
+  const [jarModalOpen, setJarModalOpen] = useState(false);
+  const [editingJar, setEditingJar] = useState<Jar | null>(null);
+  const [incomeModalOpen, setIncomeModalOpen] = useState(false);
+  const [incomeModalMode, setIncomeModalMode] = useState<'income' | 'initial'>('income');
+  const [expenseModalOpen, setExpenseModalOpen] = useState(false);
+  const [expenseDefaultJarId, setExpenseDefaultJarId] = useState<string | undefined>(undefined);
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [transferModalOpen, setTransferModalOpen] = useState(false);
+  const [transferDefaultFromId, setTransferDefaultFromId] = useState<string | undefined>(undefined);
+
+  // Confirmations
+  const [jarToDelete, setJarToDelete] = useState<Jar | null>(null);
+  const [txToDelete, setTxToDelete] = useState<Transaction | null>(null);
+  const [pendingBackup, setPendingBackup] = useState<BackupPayload | null>(null);
+  const [confirmLoadClassic, setConfirmLoadClassic] = useState(false);
+  const [confirmResetAll, setConfirmResetAll] = useState(false);
+
+  const showToast = (message: string) => {
+    setToast(message);
+    window.setTimeout(() => {
+      setToast((prev) => (prev === message ? null : prev));
+    }, 2600);
+  };
+
+  useEffect(() => {
+    let active = true;
+    loadInitialData()
+      .then((data) => {
+        if (!active) return;
+        setJars(data.jars);
+        setTransactions(data.transactions);
+        setLoading(false);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setLoadError(err instanceof Error ? err.message : 'Error al cargar los datos locales.');
+        setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const selectedJar = useMemo(
+    () => (selectedJarId ? jars.find((j) => j.id === selectedJarId) ?? null : null),
+    [jars, selectedJarId]
+  );
+
+  const maxPositiveBalance = useMemo(
+    () => Math.max(0, ...jars.map((j) => j.balance)),
+    [jars]
+  );
+
+  // --- Jar handlers ---
+  const handleSaveJar = async (
+    data: { name: string; icon: JarIconId; color: string; percentage: number },
+    existingId?: string
+  ) => {
+    if (existingId) {
+      const target = jars.find((j) => j.id === existingId);
+      if (!target) return;
+      const updated: Jar = { ...target, ...data };
+      await saveJar(updated);
+      setJars((prev) => sortJars(prev.map((j) => (j.id === existingId ? updated : j))));
+      showToast(`Frasco «${data.name}» actualizado.`);
+    } else {
+      const maxOrder = jars.reduce((acc, j) => Math.max(acc, j.order), -1);
+      const created: Jar = {
+        id: createId('jar'),
+        name: data.name,
+        icon: data.icon,
+        color: data.color,
+        percentage: data.percentage,
+        balance: 0,
+        createdAt: Date.now(),
+        order: maxOrder + 1,
+      };
+      await saveJar(created);
+      setJars((prev) => sortJars([...prev, created]));
+      showToast(`Frasco «${data.name}» creado.`);
+    }
+  };
+
+  const handleConfirmDeleteJar = async () => {
+    if (!jarToDelete) return;
+    await deleteJarById(jarToDelete.id);
+    setJars((prev) => prev.filter((j) => j.id !== jarToDelete.id));
+    if (selectedJarId === jarToDelete.id) setSelectedJarId(null);
+    showToast(`Frasco «${jarToDelete.name}» eliminado.`);
+    setJarToDelete(null);
+  };
+
+  // --- Income / Initial balance handler ---
+  const handleConfirmIncome = async (payload: {
+    mode: 'income' | 'initial';
+    amount: number;
+    description: string;
+    date: string;
+    category?: string;
+    allocations: IncomeAllocation[];
+    saveAsDefault: boolean;
+  }) => {
+    const allocMap = new Map(payload.allocations.map((a) => [a.jarId, a]));
+    const updatedJars = jars.map((jar) => {
+      const alloc = allocMap.get(jar.id);
+      if (!alloc) return jar;
+      return {
+        ...jar,
+        balance: roundCents(jar.balance + alloc.amount),
+        percentage: payload.saveAsDefault ? alloc.percentage : jar.percentage,
+      };
+    });
+
+    const tx: Transaction = {
+      id: createId('tx'),
+      type: payload.mode,
+      amount: roundCents(payload.amount),
+      date: payload.date,
+      createdAt: Date.now(),
+      description: payload.description,
+      category: payload.category,
+      allocations: payload.allocations,
+    };
+
+    await commitTransactionAndJars(tx, updatedJars);
+    setJars(sortJars(updatedJars));
+    setTransactions((prev) => sortTransactions([tx, ...prev]));
+    showToast(
+      payload.mode === 'initial'
+        ? 'Dinero actual distribuido entre tus frascos.'
+        : 'Ingreso registrado y distribuido.'
+    );
+  };
+
+  // --- Expense handler ---
+  const handleConfirmExpense = async (payload: {
+    jarId: string;
+    amount: number;
+    description: string;
+    date: string;
+    category?: string;
+  }) => {
+    const targetJar = jars.find((j) => j.id === payload.jarId);
+    if (!targetJar) return;
+    const updatedJar: Jar = {
+      ...targetJar,
+      balance: roundCents(targetJar.balance - payload.amount),
+    };
+    const updatedJars = jars.map((j) => (j.id === targetJar.id ? updatedJar : j));
+
+    const tx: Transaction = {
+      id: createId('tx'),
+      type: 'expense',
+      amount: roundCents(payload.amount),
+      date: payload.date,
+      createdAt: Date.now(),
+      description: payload.description,
+      category: payload.category,
+      jarId: targetJar.id,
+      jarName: targetJar.name,
+    };
+
+    await commitTransactionAndJars(tx, [updatedJar]);
+    setJars(sortJars(updatedJars));
+    setTransactions((prev) => sortTransactions([tx, ...prev]));
+    showToast(`Gasto descontado de «${targetJar.name}».`);
+  };
+
+  // --- Transfer handler ---
+  const handleConfirmTransfer = async (payload: {
+    fromJarId: string;
+    toJarId: string;
+    amount: number;
+    description: string;
+    date: string;
+  }) => {
+    const fromJar = jars.find((j) => j.id === payload.fromJarId);
+    const toJar = jars.find((j) => j.id === payload.toJarId);
+    if (!fromJar || !toJar) return;
+
+    const updatedFrom: Jar = { ...fromJar, balance: roundCents(fromJar.balance - payload.amount) };
+    const updatedTo: Jar = { ...toJar, balance: roundCents(toJar.balance + payload.amount) };
+    const updatedJars = jars.map((j) =>
+      j.id === updatedFrom.id ? updatedFrom : j.id === updatedTo.id ? updatedTo : j
+    );
+
+    const tx: Transaction = {
+      id: createId('tx'),
+      type: 'transfer',
+      amount: roundCents(payload.amount),
+      date: payload.date,
+      createdAt: Date.now(),
+      description: payload.description,
+      fromJarId: fromJar.id,
+      fromJarName: fromJar.name,
+      toJarId: toJar.id,
+      toJarName: toJar.name,
+    };
+
+    await commitTransactionAndJars(tx, [updatedFrom, updatedTo]);
+    setJars(sortJars(updatedJars));
+    setTransactions((prev) => sortTransactions([tx, ...prev]));
+    showToast('Transferencia realizada.');
+  };
+
+  // --- Delete transaction & revert balances ---
+  const handleConfirmDeleteTransaction = async () => {
+    if (!txToDelete) return;
+    const touchedJars: Jar[] = [];
+    const nextJars = jars.map((jar) => {
+      if (txToDelete.type === 'income' || txToDelete.type === 'initial') {
+        const alloc = txToDelete.allocations?.find((a) => a.jarId === jar.id);
+        if (alloc) {
+          const updated = { ...jar, balance: roundCents(jar.balance - alloc.amount) };
+          touchedJars.push(updated);
+          return updated;
+        }
+      } else if (txToDelete.type === 'expense' && txToDelete.jarId === jar.id) {
+        const updated = { ...jar, balance: roundCents(jar.balance + txToDelete.amount) };
+        touchedJars.push(updated);
+        return updated;
+      } else if (txToDelete.type === 'transfer') {
+        if (txToDelete.fromJarId === jar.id) {
+          const updated = { ...jar, balance: roundCents(jar.balance + txToDelete.amount) };
+          touchedJars.push(updated);
+          return updated;
+        }
+        if (txToDelete.toJarId === jar.id) {
+          const updated = { ...jar, balance: roundCents(jar.balance - txToDelete.amount) };
+          touchedJars.push(updated);
+          return updated;
+        }
+      }
+      return jar;
+    });
+
+    await removeTransactionAndRevertJars(txToDelete.id, touchedJars);
+    setJars(sortJars(nextJars));
+    setTransactions((prev) => prev.filter((t) => t.id !== txToDelete.id));
+    showToast('Movimiento eliminado y saldos actualizados.');
+    setTxToDelete(null);
+  };
+
+  // --- Distribution settings handler ---
+  const handleSaveDistribution = async (percentages: Record<string, number>) => {
+    const updatedJars = jars.map((jar) => ({
+      ...jar,
+      percentage: percentages[jar.id] ?? jar.percentage,
+    }));
+    await saveAllJars(updatedJars);
+    setJars(sortJars(updatedJars));
+    showToast('Distribución habitual actualizada.');
+  };
+
+  // --- Backup export/import ---
+  const handleExportBackup = () => {
+    const payload: BackupPayload = {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      app: 'Frascos',
+      jars,
+      transactions,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `frascos-respaldo-${getTodayISO()}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    showToast('Respaldo JSON descargado.');
+  };
+
+  const handleImportBackupFile = async (file: File): Promise<BackupPayload | null> => {
+    const text = await file.text();
+    const parsed = JSON.parse(text);
+    const validated = validateBackupPayload(parsed);
+    setPendingBackup(validated);
+    return validated;
+  };
+
+  const handleConfirmImportBackup = async () => {
+    if (!pendingBackup) return;
+    const sortedJars = sortJars(pendingBackup.jars);
+    const sortedTx = sortTransactions(pendingBackup.transactions);
+    await replaceAllData(sortedJars, sortedTx);
+    setJars(sortedJars);
+    setTransactions(sortedTx);
+    setSelectedJarId(null);
+    setPendingBackup(null);
+    setActiveTab('home');
+    showToast('Respaldo importado correctamente.');
+  };
+
+  const handleConfirmLoadClassic = async () => {
+    const classic = createClassicStarterJars();
+    await replaceAllData(classic, []);
+    setJars(classic);
+    setTransactions([]);
+    setSelectedJarId(null);
+    setConfirmLoadClassic(false);
+    setActiveTab('home');
+    showToast('Se cargaron los 6 frascos clásicos.');
+  };
+
+  const handleConfirmResetAll = async () => {
+    await replaceAllData([], []);
+    setJars([]);
+    setTransactions([]);
+    setSelectedJarId(null);
+    setConfirmResetAll(false);
+    setActiveTab('home');
+    showToast('Todos los datos fueron borrados.');
+  };
+
+  const navigateTab = (tab: AppTab) => {
+    setActiveTab(tab);
+    setSelectedJarId(null);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  return (
+    <div className="min-h-dvh bg-[#0B0D14] text-[#F2F4F8] flex flex-col lg:flex-row">
+      <OfflineBanner />
+
+      {/* Desktop Left Sidebar */}
+      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 lg:left-0 bg-[#0F121B] border-r border-white/8 px-4 py-6 z-30">
+        <button
+          type="button"
+          onClick={() => navigateTab('home')}
+          className="flex items-center gap-3 px-2 mb-8 text-left focus-visible:outline-2 focus-visible:outline-indigo-400 rounded-xl"
+        >
+          <img src="/icon.svg" alt="" className="w-9 h-9 rounded-xl shrink-0" />
+          <span className="text-xl font-bold tracking-tight text-[#F2F4F8]">Frascos</span>
+        </button>
+
+        <nav aria-label="Navegación principal" className="space-y-1 flex-1">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => navigateTab(item.id)}
+                className={`w-full min-h-[44px] flex items-center gap-3 px-3 rounded-xl text-sm font-medium transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-indigo-500/18 text-indigo-200'
+                    : 'text-[#98A0B3] hover:text-[#F2F4F8] hover:bg-white/5'
+                }`}
+              >
+                <Icon className="w-[18px] h-[18px] shrink-0" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="space-y-2.5 pt-4 border-t border-white/8">
+          <button
+            type="button"
+            onClick={() => setQuickAddOpen(true)}
+            className="w-full min-h-[44px] flex items-center justify-center gap-2 px-4 rounded-xl bg-[#6C5CE7] hover:bg-[#7B6CF0] text-white text-sm font-semibold transition-colors whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" strokeWidth={2.5} />
+            <span>Añadir movimiento</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setIncomeModalMode('initial');
+              setIncomeModalOpen(true);
+            }}
+            className="w-full min-h-[40px] flex items-center justify-center gap-2 px-3 rounded-xl bg-teal-500/10 hover:bg-teal-500/18 border border-teal-400/20 text-teal-300 text-xs font-medium transition-colors whitespace-nowrap"
+          >
+            <Wallet className="w-3.5 h-3.5" />
+            <span>Añadir dinero actual</span>
+          </button>
+          <PWAInstallButton compact />
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="flex-1 lg:pl-64 flex flex-col min-h-dvh">
+        {/* Compact Mobile Header */}
+        <header className="lg:hidden sticky top-0 z-20 flex items-center justify-between gap-3 px-4 h-14 pt-safe bg-[#0B0D14]/88 backdrop-blur-md border-b border-white/[0.06]">
+          <button
+            type="button"
+            onClick={() => navigateTab('home')}
+            className="flex items-center gap-2.5 whitespace-nowrap shrink-0"
+          >
+            <img src="/icon.svg" alt="" className="w-7 h-7 rounded-lg" />
+            <span className="text-base font-bold tracking-tight text-[#F2F4F8]">Frascos</span>
+          </button>
+          <PWAInstallButton compact />
+        </header>
+
+        <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-8 pb-36 lg:pb-10">
+          {loading ? (
+            <div className="space-y-4 animate-pulse">
+              <div className="h-36 rounded-2xl bg-white/[0.04]" />
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3.5">
+                <div className="h-36 rounded-2xl bg-white/[0.04]" />
+                <div className="h-36 rounded-2xl bg-white/[0.04]" />
+                <div className="h-36 rounded-2xl bg-white/[0.04]" />
+              </div>
+            </div>
+          ) : loadError ? (
+            <div className="rounded-2xl bg-rose-500/10 border border-rose-500/25 p-6 text-center">
+              <p className="text-sm font-medium text-rose-300">{loadError}</p>
+            </div>
+          ) : activeTab === 'home' && selectedJar ? (
+            <JarDetailScreen
+              jar={selectedJar}
+              transactions={transactions}
+              allJarsTotalPositive={maxPositiveBalance}
+              canTransfer={jars.length >= 2}
+              onBack={() => setSelectedJarId(null)}
+              onEdit={() => {
+                setEditingJar(selectedJar);
+                setJarModalOpen(true);
+              }}
+              onDelete={() => setJarToDelete(selectedJar)}
+              onAddExpense={() => {
+                setExpenseDefaultJarId(selectedJar.id);
+                setExpenseModalOpen(true);
+              }}
+              onTransfer={() => {
+                setTransferDefaultFromId(selectedJar.id);
+                setTransferModalOpen(true);
+              }}
+              onDeleteTransaction={(tx) => setTxToDelete(tx)}
+            />
+          ) : activeTab === 'home' ? (
+            <HomeScreen
+              jars={jars}
+              transactions={transactions}
+              onAddIncome={() => {
+                setIncomeModalMode('income');
+                setIncomeModalOpen(true);
+              }}
+              onAddInitialMoney={() => {
+                setIncomeModalMode('initial');
+                setIncomeModalOpen(true);
+              }}
+              onAddExpense={() => {
+                setExpenseDefaultJarId(undefined);
+                setExpenseModalOpen(true);
+              }}
+              onTransfer={() => {
+                setTransferDefaultFromId(undefined);
+                setTransferModalOpen(true);
+              }}
+              onQuickAdd={() => setQuickAddOpen(true)}
+              onCreateJar={() => {
+                setEditingJar(null);
+                setJarModalOpen(true);
+              }}
+              onEditJar={(jar) => {
+                setEditingJar(jar);
+                setJarModalOpen(true);
+              }}
+              onDeleteJar={(jar) => setJarToDelete(jar)}
+              onOpenJar={(jar) => {
+                setSelectedJarId(jar.id);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              onGoToDistribution={() => navigateTab('settings')}
+            />
+          ) : activeTab === 'history' ? (
+            <HistoryScreen
+              transactions={transactions}
+              onDeleteTransaction={(tx) => setTxToDelete(tx)}
+              onAddIncome={() => {
+                setIncomeModalMode('income');
+                setIncomeModalOpen(true);
+              }}
+            />
+          ) : activeTab === 'stats' ? (
+            <StatsScreen jars={jars} transactions={transactions} />
+          ) : (
+            <SettingsScreen
+              jars={jars}
+              onSaveDistribution={handleSaveDistribution}
+              onExportBackup={handleExportBackup}
+              onImportBackupFile={handleImportBackupFile}
+              onLoadClassicJars={() => {
+                if (jars.length === 0 && transactions.length === 0) {
+                  void handleConfirmLoadClassic();
+                } else {
+                  setConfirmLoadClassic(true);
+                }
+              }}
+              onResetAllData={() => setConfirmResetAll(true)}
+              onCreateJar={() => {
+                setEditingJar(null);
+                setJarModalOpen(true);
+              }}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Mobile Fixed Bottom Navigation Bar matching attached mockup: 5 items with center '+ Añadir' */}
+      <nav
+        aria-label="Navegación inferior"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-[#0F121B]/95 backdrop-blur-md border-t border-white/8 pb-safe"
+      >
+        <div className="grid grid-cols-5 h-16 items-center px-1">
+          {[NAV_ITEMS[0], NAV_ITEMS[1]].map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => navigateTab(item.id)}
+                aria-current={active ? 'page' : undefined}
+                className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] transition-colors ${
+                  active ? 'text-[#F2F4F8]' : 'text-[#7D8599] hover:text-[#D2D7E3]'
+                }`}
+              >
+                <span
+                  className={`px-3.5 py-1 rounded-full transition-colors ${
+                    active ? 'bg-indigo-400/20 text-[#F2F4F8]' : ''
+                  }`}
+                >
+                  <Icon className="w-[19px] h-[19px]" />
+                </span>
+                <span className="text-[10px] font-medium tracking-tight truncate max-w-full">
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
+
+          {/* Center Quick Add button */}
+          <button
+            type="button"
+            onClick={() => setQuickAddOpen(true)}
+            aria-label="Añadir movimiento"
+            className="flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-[#B8C0D4] hover:text-white transition-colors"
+          >
+            <span className="px-2 py-0.5">
+              <PlusCircle className="w-[22px] h-[22px]" />
+            </span>
+            <span className="text-[10px] font-medium tracking-tight">Añadir</span>
+          </button>
+
+          {[NAV_ITEMS[2], NAV_ITEMS[3]].map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => navigateTab(item.id)}
+                aria-current={active ? 'page' : undefined}
+                className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] transition-colors ${
+                  active ? 'text-[#F2F4F8]' : 'text-[#7D8599] hover:text-[#D2D7E3]'
+                }`}
+              >
+                <span
+                  className={`px-3.5 py-1 rounded-full transition-colors ${
+                    active ? 'bg-indigo-400/20 text-[#F2F4F8]' : ''
+                  }`}
+                >
+                  <Icon className="w-[19px] h-[19px]" />
+                </span>
+                <span className="text-[10px] font-medium tracking-tight truncate max-w-full">
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* Quick Add Sheet */}
+      <QuickAddSheet
+        open={quickAddOpen}
+        onClose={() => setQuickAddOpen(false)}
+        canTransfer={jars.length >= 2}
+        onAddIncome={() => {
+          setIncomeModalMode('income');
+          setIncomeModalOpen(true);
+        }}
+        onAddInitialMoney={() => {
+          setIncomeModalMode('initial');
+          setIncomeModalOpen(true);
+        }}
+        onAddExpense={() => {
+          setExpenseDefaultJarId(undefined);
+          setExpenseModalOpen(true);
+        }}
+        onTransfer={() => {
+          setTransferDefaultFromId(undefined);
+          setTransferModalOpen(true);
+        }}
+      />
+
+      {/* Modals */}
+      <JarFormModal
+        open={jarModalOpen}
+        onClose={() => {
+          setJarModalOpen(false);
+          setEditingJar(null);
+        }}
+        editingJar={editingJar}
+        onSave={handleSaveJar}
+      />
+
+      <IncomeModal
+        open={incomeModalOpen}
+        onClose={() => setIncomeModalOpen(false)}
+        jars={jars}
+        mode={incomeModalMode}
+        onConfirm={handleConfirmIncome}
+        onCreateFirstJar={() => {
+          setEditingJar(null);
+          setJarModalOpen(true);
+        }}
+      />
+
+      <ExpenseModal
+        open={expenseModalOpen}
+        onClose={() => setExpenseModalOpen(false)}
+        jars={jars}
+        defaultJarId={expenseDefaultJarId}
+        onConfirm={handleConfirmExpense}
+      />
+
+      <TransferModal
+        open={transferModalOpen}
+        onClose={() => setTransferModalOpen(false)}
+        jars={jars}
+        defaultFromJarId={transferDefaultFromId}
+        onConfirm={handleConfirmTransfer}
+      />
+
+      {/* Confirmations */}
+      <ConfirmDialog
+        open={Boolean(jarToDelete)}
+        title="Eliminar frasco"
+        description={
+          jarToDelete
+            ? `¿Seguro que querés eliminar «${jarToDelete.name}»? El historial de movimientos previos se conservará, pero el saldo actual del frasco dejará de figurar en tus frascos.`
+            : ''
+        }
+        confirmLabel="Eliminar"
+        variant="danger"
+        onConfirm={() => void handleConfirmDeleteJar()}
+        onCancel={() => setJarToDelete(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(txToDelete)}
+        title="Eliminar movimiento"
+        description="Si eliminás este movimiento, los saldos de los frascos involucrados se revertirán automáticamente."
+        confirmLabel="Eliminar"
+        variant="danger"
+        onConfirm={() => void handleConfirmDeleteTransaction()}
+        onCancel={() => setTxToDelete(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(pendingBackup)}
+        title="Importar respaldo JSON"
+        description={
+          pendingBackup
+            ? `El archivo contiene ${pendingBackup.jars.length} ${
+                pendingBackup.jars.length === 1 ? 'frasco' : 'frascos'
+              } y ${pendingBackup.transactions.length} ${
+                pendingBackup.transactions.length === 1 ? 'movimiento' : 'movimientos'
+              }. Al confirmar se reemplazarán los datos actuales.`
+            : ''
+        }
+        confirmLabel="Importar"
+        variant="warning"
+        onConfirm={() => void handleConfirmImportBackup()}
+        onCancel={() => setPendingBackup(null)}
+      />
+
+      <ConfirmDialog
+        open={confirmLoadClassic}
+        title="Cargar 6 frascos clásicos"
+        description="Se reemplazarán los frascos y movimientos actuales por la estructura clásica de 6 frascos con saldo $ 0,00."
+        confirmLabel="Cargar"
+        variant="warning"
+        onConfirm={() => void handleConfirmLoadClassic()}
+        onCancel={() => setConfirmLoadClassic(false)}
+      />
+
+      <ConfirmDialog
+        open={confirmResetAll}
+        title="Borrar todos los datos"
+        description="Esta acción eliminará todos tus frascos, saldos e historial de este dispositivo. Te recomendamos exportar un respaldo JSON antes."
+        confirmLabel="Borrar todo"
+        variant="danger"
+        onConfirm={() => void handleConfirmResetAll()}
+        onCancel={() => setConfirmResetAll(false)}
+      />
+
+      {/* Transient toast notification */}
+      {toast && (
+        <div
+          role="status"
+          className="fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-[#171C19] border border-emerald-500/30 text-sm font-medium text-[#F1F5F3] shadow-xl shadow-black/50 whitespace-nowrap animate-fade-in"
+        >
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
