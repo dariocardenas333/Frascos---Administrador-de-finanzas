@@ -13,6 +13,11 @@ import { JarVisual } from '../components/JarVisual';
 import { SubcategoriesModal } from '../components/SubcategoriesModal';
 import type { Jar, JarSubcategory, Transaction } from '../types';
 import { formatARS, formatDateES, formatPercent, roundCents } from '../utils/format';
+import {
+  getSubcategoryBalance,
+  getUnassignedJarBalance,
+  isSubcategoryTransfer,
+} from '../utils/subcategories';
 
 const SUB_COLORS = ['#10B981', '#7C6DF0', '#38BDF8', '#F59E0B', '#FB7185', '#14B8A6', '#A78BFA', '#FB923C'];
 
@@ -26,6 +31,7 @@ interface JarDetailScreenProps {
   onDelete: () => void;
   onAddExpense: () => void;
   onTransfer: () => void;
+  onTransferSubcategories: () => void;
   onDeleteTransaction: (tx: Transaction) => void;
   onSaveSubcategories: (subcategories: JarSubcategory[]) => void;
 }
@@ -48,39 +54,27 @@ export function JarDetailScreen({
   onDelete,
   onAddExpense,
   onTransfer,
+  onTransferSubcategories,
   onDeleteTransaction,
   onSaveSubcategories,
 }: JarDetailScreenProps) {
   const [subModalOpen, setSubModalOpen] = useState(false);
 
-  const subcategoryAmounts = useMemo(() => {
+  const subcategoryEnvelopes = useMemo(() => {
     const subs = jar.subcategories ?? [];
-    const positiveBalance = Math.max(0, jar.balance);
-    const totalCents = Math.round(positiveBalance * 100);
-    if (subs.length === 0 || totalCents === 0) {
-      return subs.map((s) => ({ ...s, amount: 0 }));
-    }
-    const raw = subs.map((s) => {
-      const exact = (totalCents * Math.max(0, s.percentage)) / 100;
-      const base = Math.floor(exact);
-      return { sub: s, base, rem: exact - base };
-    });
-    const pctSum = raw.reduce((a, b) => a + b.sub.percentage, 0);
-    if (Math.abs(pctSum - 100) < 0.01) {
-      let diff = totalCents - raw.reduce((a, b) => a + b.base, 0);
-      const sorted = raw
-        .map((item, idx) => ({ idx, rem: item.rem, pct: item.sub.percentage }))
-        .filter((x) => x.pct > 0)
-        .sort((a, b) => b.rem - a.rem);
-      let cursor = 0;
-      while (diff > 0 && sorted.length > 0) {
-        raw[sorted[cursor % sorted.length].idx].base += 1;
-        diff -= 1;
-        cursor += 1;
-      }
-    }
-    return raw.map((r) => ({ ...r.sub, amount: r.base / 100 }));
-  }, [jar.balance, jar.subcategories]);
+    return subs.map((s) => ({
+      ...s,
+      balance: getSubcategoryBalance(s),
+    }));
+  }, [jar.subcategories]);
+
+  const positiveSubSum = useMemo(
+    () => subcategoryEnvelopes.reduce((acc, s) => acc + Math.max(0, s.balance), 0),
+    [subcategoryEnvelopes]
+  );
+
+  const unassignedBalance = useMemo(() => getUnassignedJarBalance(jar), [jar]);
+
   const { items, totalIn, totalOut, netTransfers } = useMemo(() => {
     const list: JarMovementItem[] = [];
     let incomeSum = 0;
@@ -105,30 +99,45 @@ export function JarDetailScreen({
         }
       } else if (tx.type === 'expense' && tx.jarId === jar.id) {
         expenseSum += tx.amount;
+        const details = [formatDateES(tx.date)];
+        if (tx.subcategoryName) details.push(tx.subcategoryName);
+        if (tx.category) details.push(tx.category);
         list.push({
           transaction: tx,
           delta: -tx.amount,
-          label: tx.description || 'Gasto',
-          subtitle: `${formatDateES(tx.date)}${tx.category ? ` · ${tx.category}` : ''}`,
+          label: tx.description || tx.subcategoryName || 'Gasto',
+          subtitle: details.join(' · '),
           direction: 'out',
         });
       } else if (tx.type === 'transfer') {
-        if (tx.fromJarId === jar.id) {
+        if (isSubcategoryTransfer(tx) && tx.fromJarId === jar.id) {
+          list.push({
+            transaction: tx,
+            delta: tx.amount,
+            label: tx.description || `${tx.fromSubcategoryName} → ${tx.toSubcategoryName}`,
+            subtitle: `${formatDateES(tx.date)} · ${tx.fromSubcategoryName ?? 'Origen'} → ${
+              tx.toSubcategoryName ?? 'Destino'
+            }`,
+            direction: 'in',
+          });
+        } else if (tx.fromJarId === jar.id) {
           transferNet -= tx.amount;
+          const fromLabel = tx.fromSubcategoryName ? ` (${tx.fromSubcategoryName})` : '';
           list.push({
             transaction: tx,
             delta: -tx.amount,
             label: tx.description || `Transferencia a ${tx.toJarName ?? 'otro frasco'}`,
-            subtitle: `${formatDateES(tx.date)} · Enviado a ${tx.toJarName ?? 'otro frasco'}`,
+            subtitle: `${formatDateES(tx.date)} · Enviado${fromLabel} a ${tx.toJarName ?? 'otro frasco'}`,
             direction: 'out',
           });
         } else if (tx.toJarId === jar.id) {
           transferNet += tx.amount;
+          const toLabel = tx.toSubcategoryName ? ` (${tx.toSubcategoryName})` : '';
           list.push({
             transaction: tx,
             delta: tx.amount,
             label: tx.description || `Transferencia desde ${tx.fromJarName ?? 'otro frasco'}`,
-            subtitle: `${formatDateES(tx.date)} · Recibido de ${tx.fromJarName ?? 'otro frasco'}`,
+            subtitle: `${formatDateES(tx.date)} · Recibido${toLabel} de ${tx.fromJarName ?? 'otro frasco'}`,
             direction: 'in',
           });
         }
@@ -260,48 +269,63 @@ export function JarDetailScreen({
             <h2 className="text-base font-semibold text-[#F2F4F8] truncate">Subcategorías</h2>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setSubModalOpen(true)}
-            className="min-h-[36px] inline-flex items-center gap-1.5 px-3 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/25 text-xs font-medium text-indigo-200 transition-colors whitespace-nowrap shrink-0"
-          >
-            {subcategoryAmounts.length === 0 ? (
-              <>
-                <Plus className="w-3.5 h-3.5" />
-                <span>Añadir subcategorías</span>
-              </>
-            ) : (
-              <>
-                <Pencil className="w-3.5 h-3.5" />
-                <span>Gestionar</span>
-              </>
+          <div className="flex items-center gap-2 shrink-0">
+            {subcategoryEnvelopes.length >= 2 && (
+              <button
+                type="button"
+                onClick={onTransferSubcategories}
+                className="min-h-[36px] inline-flex items-center gap-1.5 px-3 rounded-lg bg-emerald-500/12 hover:bg-emerald-500/22 border border-emerald-500/25 text-xs font-medium text-emerald-300 transition-colors whitespace-nowrap shrink-0"
+              >
+                <ArrowLeftRight className="w-3.5 h-3.5" />
+                <span>Transferir</span>
+              </button>
             )}
-          </button>
+            <button
+              type="button"
+              onClick={() => setSubModalOpen(true)}
+              className="min-h-[36px] inline-flex items-center gap-1.5 px-3 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/25 text-xs font-medium text-indigo-200 transition-colors whitespace-nowrap shrink-0"
+            >
+              {subcategoryEnvelopes.length === 0 ? (
+                <>
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Añadir subcategorías</span>
+                </>
+              ) : (
+                <>
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>Gestionar</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
 
-        {subcategoryAmounts.length === 0 ? (
+        {subcategoryEnvelopes.length === 0 ? (
           <p className="text-xs text-[#98A0B3] leading-relaxed">
-            Dividí el dinero de «{jar.name}» en porcentajes internos (por ejemplo: comida, alquiler, servicios o repuestos).
+            Dividí «{jar.name}» en sobres independientes (por ejemplo: comida, alquiler, mascotas o servicios). Los porcentajes solo reparten nuevos ingresos.
           </p>
         ) : (
           <div className="space-y-3.5">
-            {/* Segmented distribution bar */}
+            {/* Segmented bar reflecting actual independent envelope balances */}
             <div className="h-2 w-full rounded-full bg-white/[0.08] overflow-hidden flex gap-[2px]">
-              {subcategoryAmounts.map((sub, idx) => (
-                <div
-                  key={sub.id}
-                  className="h-full first:rounded-l-full last:rounded-r-full transition-all duration-300"
-                  style={{
-                    width: `${Math.min(100, sub.percentage)}%`,
-                    backgroundColor: SUB_COLORS[idx % SUB_COLORS.length],
-                  }}
-                />
-              ))}
+              {subcategoryEnvelopes.map((sub, idx) => {
+                const widthPct = positiveSubSum > 0 ? (Math.max(0, sub.balance) / positiveSubSum) * 100 : 0;
+                return (
+                  <div
+                    key={sub.id}
+                    className="h-full first:rounded-l-full last:rounded-r-full transition-all duration-300"
+                    style={{
+                      width: `${Math.min(100, widthPct)}%`,
+                      backgroundColor: SUB_COLORS[idx % SUB_COLORS.length],
+                    }}
+                  />
+                );
+              })}
             </div>
 
             {/* Subcategory rows */}
             <div className="divide-y divide-white/6 rounded-xl bg-[#0E1119] border border-white/6 overflow-hidden">
-              {subcategoryAmounts.map((sub, idx) => {
+              {subcategoryEnvelopes.map((sub, idx) => {
                 const dotColor = SUB_COLORS[idx % SUB_COLORS.length];
                 return (
                   <div key={sub.id} className="flex items-center gap-3 px-3.5 py-3">
@@ -312,15 +336,37 @@ export function JarDetailScreen({
                     <div className="flex-1 min-w-0">
                       <p className="text-sm font-medium text-[#F2F4F8] truncate">{sub.name}</p>
                       <p className="text-[11px] text-[#7C849B] tabular-nums">
-                        {formatPercent(sub.percentage)} de «{jar.name}»
+                        {formatPercent(sub.percentage)} en nuevos ingresos
                       </p>
                     </div>
-                    <span className="text-sm font-semibold font-mono tabular-nums text-emerald-400 shrink-0">
-                      {formatARS(sub.amount)}
+                    <span
+                      className={`text-sm font-semibold font-mono tabular-nums shrink-0 ${
+                        sub.balance < 0
+                          ? 'text-rose-400'
+                          : sub.balance === 0
+                          ? 'text-[#7C849B]'
+                          : 'text-emerald-400'
+                      }`}
+                    >
+                      {formatARS(sub.balance)}
                     </span>
                   </div>
                 );
               })}
+              {Math.abs(unassignedBalance) >= 0.01 && (
+                <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-white/[0.02]">
+                  <span className="text-xs text-[#7C849B]">
+                    {unassignedBalance > 0 ? 'Sin asignar a subcategorías' : 'Diferencia con el total del frasco'}
+                  </span>
+                  <span
+                    className={`text-xs font-mono font-medium tabular-nums shrink-0 ${
+                      unassignedBalance < 0 ? 'text-amber-300' : 'text-[#98A0B3]'
+                    }`}
+                  >
+                    {formatARS(unassignedBalance)}
+                  </span>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -368,10 +414,16 @@ export function JarDetailScreen({
                 <div className="flex items-center gap-2 shrink-0">
                   <span
                     className={`text-sm font-semibold font-mono tabular-nums ${
-                      direction === 'in' ? 'text-emerald-400' : 'text-rose-400'
+                      isSubcategoryTransfer(transaction)
+                        ? 'text-sky-300'
+                        : direction === 'in'
+                        ? 'text-emerald-400'
+                        : 'text-rose-400'
                     }`}
                   >
-                    {formatARS(delta, { signed: true })}
+                    {isSubcategoryTransfer(transaction)
+                      ? formatARS(delta)
+                      : formatARS(delta, { signed: true })}
                   </span>
                   <button
                     type="button"

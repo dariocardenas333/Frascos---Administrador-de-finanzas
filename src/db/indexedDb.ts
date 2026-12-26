@@ -208,6 +208,9 @@ export function validateBackupPayload(raw: unknown): BackupPayload {
               typeof s.percentage === 'number' && Number.isFinite(s.percentage)
                 ? Math.max(0, Math.min(100, s.percentage))
                 : 0,
+            ...(typeof s.balance === 'number' && Number.isFinite(s.balance)
+              ? { balance: roundCents(s.balance) }
+              : {}),
           }))
       : undefined;
 
@@ -252,10 +255,16 @@ export function validateBackupPayload(raw: unknown): BackupPayload {
       allocations: Array.isArray(item.allocations) ? item.allocations : undefined,
       jarId: typeof item.jarId === 'string' ? item.jarId : undefined,
       jarName: typeof item.jarName === 'string' ? item.jarName : undefined,
+      subcategoryId: typeof item.subcategoryId === 'string' ? item.subcategoryId : undefined,
+      subcategoryName: typeof item.subcategoryName === 'string' ? item.subcategoryName : undefined,
       fromJarId: typeof item.fromJarId === 'string' ? item.fromJarId : undefined,
       fromJarName: typeof item.fromJarName === 'string' ? item.fromJarName : undefined,
+      fromSubcategoryId: typeof item.fromSubcategoryId === 'string' ? item.fromSubcategoryId : undefined,
+      fromSubcategoryName: typeof item.fromSubcategoryName === 'string' ? item.fromSubcategoryName : undefined,
       toJarId: typeof item.toJarId === 'string' ? item.toJarId : undefined,
       toJarName: typeof item.toJarName === 'string' ? item.toJarName : undefined,
+      toSubcategoryId: typeof item.toSubcategoryId === 'string' ? item.toSubcategoryId : undefined,
+      toSubcategoryName: typeof item.toSubcategoryName === 'string' ? item.toSubcategoryName : undefined,
     };
   });
 

@@ -35,6 +35,14 @@ function sanitizeSubcategories(subcategories: Jar['subcategories']) {
     id: sanitizeId(sub.id || `sub_${Date.now()}_${idx}`),
     name: clampStr(sub.name, 32) || 'Subcategoría',
     percentage: Math.max(0, Math.min(100, Number.isFinite(sub.percentage) ? sub.percentage : 0)),
+    ...(typeof sub.balance === 'number' && Number.isFinite(sub.balance)
+      ? {
+          balance: Math.max(
+            -1_000_000_000_000,
+            Math.min(1_000_000_000_000, roundCents(sub.balance))
+          ),
+        }
+      : {}),
   }));
 }
 
@@ -119,17 +127,41 @@ function toCloudTransactionPayload(tx: Transaction) {
   if (tx.category) payload.category = clampStr(tx.category, 40);
   if (tx.jarId && SAFE_ID_REGEX.test(tx.jarId)) payload.jarId = tx.jarId;
   if (tx.jarName) payload.jarName = clampStr(tx.jarName, 40);
+  if (tx.subcategoryId && SAFE_ID_REGEX.test(tx.subcategoryId)) payload.subcategoryId = tx.subcategoryId;
+  if (tx.subcategoryName) payload.subcategoryName = clampStr(tx.subcategoryName, 32);
   if (tx.fromJarId && SAFE_ID_REGEX.test(tx.fromJarId)) payload.fromJarId = tx.fromJarId;
   if (tx.fromJarName) payload.fromJarName = clampStr(tx.fromJarName, 40);
+  if (tx.fromSubcategoryId && SAFE_ID_REGEX.test(tx.fromSubcategoryId)) {
+    payload.fromSubcategoryId = tx.fromSubcategoryId;
+  }
+  if (tx.fromSubcategoryName) payload.fromSubcategoryName = clampStr(tx.fromSubcategoryName, 32);
   if (tx.toJarId && SAFE_ID_REGEX.test(tx.toJarId)) payload.toJarId = tx.toJarId;
   if (tx.toJarName) payload.toJarName = clampStr(tx.toJarName, 40);
+  if (tx.toSubcategoryId && SAFE_ID_REGEX.test(tx.toSubcategoryId)) {
+    payload.toSubcategoryId = tx.toSubcategoryId;
+  }
+  if (tx.toSubcategoryName) payload.toSubcategoryName = clampStr(tx.toSubcategoryName, 32);
   if (Array.isArray(tx.allocations)) {
-    payload.allocations = tx.allocations.slice(0, 50).map((a) => ({
-      jarId: sanitizeId(a.jarId),
-      jarName: clampStr(a.jarName, 40) || 'Frasco',
-      percentage: Math.max(0, Math.min(100, Number.isFinite(a.percentage) ? a.percentage : 0)),
-      amount: Math.max(0, Math.min(1_000_000_000_000, Number.isFinite(a.amount) ? roundCents(a.amount) : 0)),
-    }));
+    payload.allocations = tx.allocations.slice(0, 50).map((a) => {
+      const allocObj: Record<string, unknown> = {
+        jarId: sanitizeId(a.jarId),
+        jarName: clampStr(a.jarName, 40) || 'Frasco',
+        percentage: Math.max(0, Math.min(100, Number.isFinite(a.percentage) ? a.percentage : 0)),
+        amount: Math.max(0, Math.min(1_000_000_000_000, Number.isFinite(a.amount) ? roundCents(a.amount) : 0)),
+      };
+      if (Array.isArray(a.subcategoryAllocations) && a.subcategoryAllocations.length > 0) {
+        allocObj.subcategoryAllocations = a.subcategoryAllocations.slice(0, 20).map((sa) => ({
+          subcategoryId: sanitizeId(sa.subcategoryId),
+          subcategoryName: clampStr(sa.subcategoryName, 32) || 'Subcategoría',
+          percentage: Math.max(0, Math.min(100, Number.isFinite(sa.percentage) ? sa.percentage : 0)),
+          amount: Math.max(
+            0,
+            Math.min(1_000_000_000_000, Number.isFinite(sa.amount) ? roundCents(sa.amount) : 0)
+          ),
+        }));
+      }
+      return allocObj;
+    });
   }
 
   return payload;
@@ -206,6 +238,9 @@ export async function fetchCloudAccount(codeHash: string): Promise<CloudAccountD
               id: String(s.id ?? `sub_${idx}`),
               name: String(s.name ?? 'Subcategoría'),
               percentage: typeof s.percentage === 'number' ? s.percentage : 0,
+              ...(typeof s.balance === 'number' && Number.isFinite(s.balance)
+                ? { balance: roundCents(s.balance) }
+                : {}),
             }))
         : undefined;
       return {
@@ -235,10 +270,16 @@ export async function fetchCloudAccount(codeHash: string): Promise<CloudAccountD
         allocations: Array.isArray(data.allocations) ? (data.allocations as Transaction['allocations']) : undefined,
         jarId: typeof data.jarId === 'string' ? data.jarId : undefined,
         jarName: typeof data.jarName === 'string' ? data.jarName : undefined,
+        subcategoryId: typeof data.subcategoryId === 'string' ? data.subcategoryId : undefined,
+        subcategoryName: typeof data.subcategoryName === 'string' ? data.subcategoryName : undefined,
         fromJarId: typeof data.fromJarId === 'string' ? data.fromJarId : undefined,
         fromJarName: typeof data.fromJarName === 'string' ? data.fromJarName : undefined,
+        fromSubcategoryId: typeof data.fromSubcategoryId === 'string' ? data.fromSubcategoryId : undefined,
+        fromSubcategoryName: typeof data.fromSubcategoryName === 'string' ? data.fromSubcategoryName : undefined,
         toJarId: typeof data.toJarId === 'string' ? data.toJarId : undefined,
         toJarName: typeof data.toJarName === 'string' ? data.toJarName : undefined,
+        toSubcategoryId: typeof data.toSubcategoryId === 'string' ? data.toSubcategoryId : undefined,
+        toSubcategoryName: typeof data.toSubcategoryName === 'string' ? data.toSubcategoryName : undefined,
       };
     });
 

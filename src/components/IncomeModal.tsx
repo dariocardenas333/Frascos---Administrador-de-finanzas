@@ -10,6 +10,7 @@ import {
   parseAmountInput,
   roundPct,
 } from '../utils/format';
+import { computeSubcategoryDistribution } from '../utils/subcategories';
 import { JarIcon } from './JarIcon';
 import { SheetModal } from './SheetModal';
 
@@ -324,6 +325,14 @@ export function IncomeModal({
                       <p className="text-xs font-mono tabular-nums text-emerald-400">
                         {formatARS(alloc?.amount ?? 0)}
                       </p>
+                      {jar.subcategories && jar.subcategories.length > 0 && (alloc?.amount ?? 0) > 0 && (
+                        <p className="text-[11px] text-[#7C849B] mt-0.5 truncate tabular-nums">
+                          {computeSubcategoryDistribution(alloc?.amount ?? 0, jar.subcategories)
+                            .filter((sa) => sa.amount > 0)
+                            .map((sa) => `${sa.subcategoryName}: ${formatARS(sa.amount, { showDecimals: false })}`)
+                            .join(' · ')}
+                        </p>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">

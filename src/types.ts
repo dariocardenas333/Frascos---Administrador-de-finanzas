@@ -23,7 +23,10 @@ export type JarIconId =
 export interface JarSubcategory {
   id: string;
   name: string;
+  /** Porcentaje utilizado exclusivamente para distribuir nuevos ingresos. */
   percentage: number;
+  /** Saldo independiente del sobre. Opcional solo para compatibilidad con datos heredados antes de migrar. */
+  balance?: number;
 }
 
 export interface Jar {
@@ -40,11 +43,19 @@ export interface Jar {
 
 export type TransactionType = 'income' | 'expense' | 'transfer' | 'initial';
 
+export interface SubcategoryAllocation {
+  subcategoryId: string;
+  subcategoryName: string;
+  percentage: number;
+  amount: number;
+}
+
 export interface IncomeAllocation {
   jarId: string;
   jarName: string;
   percentage: number;
   amount: number;
+  subcategoryAllocations?: SubcategoryAllocation[];
 }
 
 export interface Transaction {
@@ -58,10 +69,16 @@ export interface Transaction {
   allocations?: IncomeAllocation[];
   jarId?: string;
   jarName?: string;
+  subcategoryId?: string;
+  subcategoryName?: string;
   fromJarId?: string;
   fromJarName?: string;
+  fromSubcategoryId?: string;
+  fromSubcategoryName?: string;
   toJarId?: string;
   toJarName?: string;
+  toSubcategoryId?: string;
+  toSubcategoryName?: string;
 }
 
 export type AppTab = 'home' | 'history' | 'stats' | 'settings';

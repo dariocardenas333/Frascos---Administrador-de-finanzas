@@ -11,6 +11,7 @@ import {
 import { useMemo, useState } from 'react';
 import type { Transaction, TransactionType } from '../types';
 import { formatARS, formatDateES, formatPercent, getTodayISO, roundCents } from '../utils/format';
+import { isSubcategoryTransfer } from '../utils/subcategories';
 
 interface HistoryScreenProps {
   transactions: Transaction[];
@@ -70,9 +71,13 @@ export function HistoryScreen({ transactions, onDeleteTransaction, onAddIncome }
           tx.description,
           tx.category ?? '',
           tx.jarName ?? '',
+          tx.subcategoryName ?? '',
           tx.fromJarName ?? '',
+          tx.fromSubcategoryName ?? '',
           tx.toJarName ?? '',
+          tx.toSubcategoryName ?? '',
           ...(tx.allocations?.map((a) => a.jarName) ?? []),
+          ...(tx.allocations?.flatMap((a) => a.subcategoryAllocations?.map((s) => s.subcategoryName) ?? []) ?? []),
         ]
           .join(' ')
           .toLowerCase();
@@ -255,8 +260,12 @@ export function HistoryScreen({ transactions, onDeleteTransaction, onAddIncome }
             const involvedJars = isPositiveFlow
               ? `${tx.allocations?.filter((a) => a.amount > 0).length ?? 0} frascos`
               : isExpense
-              ? tx.jarName ?? 'Frasco'
-              : `${tx.fromJarName ?? 'Origen'} → ${tx.toJarName ?? 'Destino'}`;
+              ? `${tx.jarName ?? 'Frasco'}${tx.subcategoryName ? ` · ${tx.subcategoryName}` : ''}`
+              : isSubcategoryTransfer(tx)
+              ? `${tx.fromJarName ?? 'Frasco'}: ${tx.fromSubcategoryName} → ${tx.toSubcategoryName}`
+              : `${tx.fromJarName ?? 'Origen'}${tx.fromSubcategoryName ? ` (${tx.fromSubcategoryName})` : ''} → ${
+                  tx.toJarName ?? 'Destino'
+                }${tx.toSubcategoryName ? ` (${tx.toSubcategoryName})` : ''}`;
 
             return (
               <div key={tx.id}>
@@ -360,21 +369,37 @@ export function HistoryScreen({ transactions, onDeleteTransaction, onAddIncome }
                     <p className="text-[11px] font-medium text-[#7C849B] mb-2">
                       Distribución aplicada
                     </p>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2">
                       {tx.allocations
                         .filter((a) => a.amount > 0 || a.percentage > 0)
                         .map((alloc) => (
-                          <div
-                            key={`${tx.id}_${alloc.jarId}`}
-                            className="flex items-center justify-between gap-2 text-xs tabular-nums"
-                          >
-                            <span className="text-[#C5CBD9] truncate">
-                              {alloc.jarName}{' '}
-                              <span className="text-[#687086]">({formatPercent(alloc.percentage)})</span>
-                            </span>
-                            <span className="font-mono text-emerald-400 shrink-0">
-                              {formatARS(alloc.amount)}
-                            </span>
+                          <div key={`${tx.id}_${alloc.jarId}`} className="space-y-1">
+                            <div className="flex items-center justify-between gap-2 text-xs tabular-nums">
+                              <span className="text-[#C5CBD9] truncate">
+                                {alloc.jarName}{' '}
+                                <span className="text-[#687086]">({formatPercent(alloc.percentage)})</span>
+                              </span>
+                              <span className="font-mono text-emerald-400 shrink-0">
+                                {formatARS(alloc.amount)}
+                              </span>
+                            </div>
+                            {alloc.subcategoryAllocations && alloc.subcategoryAllocations.length > 0 && (
+                              <div className="pl-2.5 border-l border-white/8 space-y-0.5">
+                                {alloc.subcategoryAllocations
+                                  .filter((sa) => sa.amount > 0)
+                                  .map((sa) => (
+                                    <div
+                                      key={`${tx.id}_${alloc.jarId}_${sa.subcategoryId}`}
+                                      className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-[#7C849B]"
+                                    >
+                                      <span className="truncate">
+                                        {sa.subcategoryName} ({formatPercent(sa.percentage)})
+                                      </span>
+                                      <span className="font-mono shrink-0">{formatARS(sa.amount)}</span>
+                                    </div>
+                                  ))}
+                              </div>
+                            )}
                           </div>
                         ))}
                     </div>

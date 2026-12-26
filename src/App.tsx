@@ -14,7 +14,7 @@ import { JarFormModal } from './components/JarFormModal';
 import { OfflineBanner } from './components/OfflineBanner';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { QuickAddSheet } from './components/QuickAddSheet';
-import { TransferModal } from './components/TransferModal';
+import { TransferModal, type TransferPayload } from './components/TransferModal';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { createClassicStarterJars } from './constants/jars';
 import {
@@ -52,6 +52,14 @@ import type {
   Transaction,
 } from './types';
 import { createId, getTodayISO, roundCents } from './utils/format';
+import {
+  applyCrossJarTransfer,
+  applyExpenseToJar,
+  applyIncomeToJar,
+  applySubcategoryTransfer,
+  hydrateAllJars,
+  revertTransactionOnJars,
+} from './utils/subcategories';
 import {
   type AccountSession,
   clearSession,
@@ -123,6 +131,7 @@ export default function App() {
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [transferModalOpen, setTransferModalOpen] = useState(false);
   const [transferDefaultFromId, setTransferDefaultFromId] = useState<string | undefined>(undefined);
+  const [transferDefaultMode, setTransferDefaultMode] = useState<'jar' | 'subcategory'>('jar');
 
   // Confirmations
   const [jarToDelete, setJarToDelete] = useState<Jar | null>(null);
@@ -154,8 +163,14 @@ export default function App() {
           return;
         }
 
+        // One-time non-destructive migration for legacy subcategories missing independent `balance`
+        const localHydrated = hydrateAllJars(local.jars);
+        if (localHydrated.migratedJars.length > 0) {
+          await saveAllJars(localHydrated.migratedJars);
+        }
+
         // Paint instantly from local IndexedDB cache
-        setJars(local.jars);
+        setJars(localHydrated.jars);
         setTransactions(local.transactions);
         setLoading(false);
 
@@ -166,9 +181,13 @@ export default function App() {
             const remote = await fetchCloudAccount(session.codeHash);
             if (!active) return;
             if (remote) {
-              setJars(remote.jars);
+              const remoteHydrated = hydrateAllJars(remote.jars);
+              setJars(remoteHydrated.jars);
               setTransactions(remote.transactions);
-              await replaceAllData(remote.jars, remote.transactions);
+              await replaceAllData(remoteHydrated.jars, remote.transactions);
+              if (remoteHydrated.migratedJars.length > 0) {
+                await syncSaveAllJars(session.codeHash, remoteHydrated.migratedJars);
+              }
               if (remote.username !== session.username) {
                 const updatedSession = { ...session, username: remote.username };
                 saveSession(updatedSession);
@@ -244,7 +263,11 @@ export default function App() {
       throw new Error('ACCOUNT_NOT_FOUND');
     }
 
-    await replaceAllData(remote.jars, remote.transactions);
+    const remoteHydrated = hydrateAllJars(remote.jars);
+    await replaceAllData(remoteHydrated.jars, remote.transactions);
+    if (remoteHydrated.migratedJars.length > 0) {
+      void syncInBackground(syncSaveAllJars(codeHash, remoteHydrated.migratedJars));
+    }
     const recoveredSession: AccountSession = {
       username: remote.username,
       code: normalizedCode,
@@ -252,7 +275,7 @@ export default function App() {
     };
     saveSession(recoveredSession);
     setSession(recoveredSession);
-    setJars(remote.jars);
+    setJars(remoteHydrated.jars);
     setTransactions(remote.transactions);
     setActiveTab('home');
     setSelectedJarId(null);
@@ -266,9 +289,13 @@ export default function App() {
     try {
       const remote = await fetchCloudAccount(session.codeHash);
       if (remote) {
-        setJars(remote.jars);
+        const remoteHydrated = hydrateAllJars(remote.jars);
+        setJars(remoteHydrated.jars);
         setTransactions(remote.transactions);
-        await replaceAllData(remote.jars, remote.transactions);
+        await replaceAllData(remoteHydrated.jars, remote.transactions);
+        if (remoteHydrated.migratedJars.length > 0) {
+          await syncSaveAllJars(session.codeHash, remoteHydrated.migratedJars);
+        }
         showToast('Cuenta sincronizada con la nube.');
       } else {
         showToast('No se encontró la cuenta en la nube.');
@@ -373,12 +400,20 @@ export default function App() {
     saveAsDefault: boolean;
   }) => {
     const allocMap = new Map(payload.allocations.map((a) => [a.jarId, a]));
+    const enrichedAllocations: IncomeAllocation[] = [];
+
     const updatedJars = jars.map((jar) => {
       const alloc = allocMap.get(jar.id);
       if (!alloc) return jar;
+      const { updatedJar, subcategoryAllocations } = applyIncomeToJar(jar, alloc.amount);
+      enrichedAllocations.push({
+        ...alloc,
+        ...(subcategoryAllocations && subcategoryAllocations.length > 0
+          ? { subcategoryAllocations }
+          : {}),
+      });
       return {
-        ...jar,
-        balance: roundCents(jar.balance + alloc.amount),
+        ...updatedJar,
         percentage: payload.saveAsDefault ? alloc.percentage : jar.percentage,
       };
     });
@@ -391,7 +426,7 @@ export default function App() {
       createdAt: Date.now(),
       description: payload.description,
       category: payload.category,
-      allocations: payload.allocations,
+      allocations: enrichedAllocations,
     };
 
     await commitTransactionAndJars(tx, updatedJars);
@@ -405,9 +440,10 @@ export default function App() {
     );
   };
 
-  // --- Expense handler ---
+  // --- Expense handler (strictly deducts ONLY from selected jar and subcategory) ---
   const handleConfirmExpense = async (payload: {
     jarId: string;
+    subcategoryId?: string;
     amount: number;
     description: string;
     date: string;
@@ -415,10 +451,12 @@ export default function App() {
   }) => {
     const targetJar = jars.find((j) => j.id === payload.jarId);
     if (!targetJar) return;
-    const updatedJar: Jar = {
-      ...targetJar,
-      balance: roundCents(targetJar.balance - payload.amount),
-    };
+
+    const selectedSub = payload.subcategoryId
+      ? targetJar.subcategories?.find((s) => s.id === payload.subcategoryId)
+      : undefined;
+
+    const updatedJar = applyExpenseToJar(targetJar, payload.amount, selectedSub?.id);
     const updatedJars = jars.map((j) => (j.id === targetJar.id ? updatedJar : j));
 
     const tx: Transaction = {
@@ -431,29 +469,82 @@ export default function App() {
       category: payload.category,
       jarId: targetJar.id,
       jarName: targetJar.name,
+      ...(selectedSub ? { subcategoryId: selectedSub.id, subcategoryName: selectedSub.name } : {}),
     };
 
     await commitTransactionAndJars(tx, [updatedJar]);
     setJars(sortJars(updatedJars));
     setTransactions((prev) => sortTransactions([tx, ...prev]));
     if (session) void syncInBackground(syncCommitTransactionAndJars(session.codeHash, tx, [updatedJar]));
-    showToast(`Gasto descontado de «${targetJar.name}».`);
+    showToast(
+      selectedSub
+        ? `Gasto descontado de «${selectedSub.name}».`
+        : `Gasto descontado de «${targetJar.name}».`
+    );
   };
 
-  // --- Transfer handler ---
-  const handleConfirmTransfer = async (payload: {
-    fromJarId: string;
-    toJarId: string;
-    amount: number;
-    description: string;
-    date: string;
-  }) => {
+  // --- Transfer handler (supports manual intra-jar subcategory transfers & cross-jar transfers) ---
+  const handleConfirmTransfer = async (payload: TransferPayload) => {
+    if (payload.mode === 'subcategory' && payload.fromSubcategoryId && payload.toSubcategoryId) {
+      const parentJar = jars.find((j) => j.id === payload.fromJarId);
+      if (!parentJar) return;
+      const fromSub = parentJar.subcategories?.find((s) => s.id === payload.fromSubcategoryId);
+      const toSub = parentJar.subcategories?.find((s) => s.id === payload.toSubcategoryId);
+      if (!fromSub || !toSub) return;
+
+      const updatedJar = applySubcategoryTransfer(
+        parentJar,
+        fromSub.id,
+        toSub.id,
+        payload.amount
+      );
+      const updatedJars = jars.map((j) => (j.id === updatedJar.id ? updatedJar : j));
+
+      const tx: Transaction = {
+        id: createId('tx'),
+        type: 'transfer',
+        amount: roundCents(payload.amount),
+        date: payload.date,
+        createdAt: Date.now(),
+        description: payload.description,
+        fromJarId: parentJar.id,
+        fromJarName: parentJar.name,
+        toJarId: parentJar.id,
+        toJarName: parentJar.name,
+        fromSubcategoryId: fromSub.id,
+        fromSubcategoryName: fromSub.name,
+        toSubcategoryId: toSub.id,
+        toSubcategoryName: toSub.name,
+      };
+
+      await commitTransactionAndJars(tx, [updatedJar]);
+      setJars(sortJars(updatedJars));
+      setTransactions((prev) => sortTransactions([tx, ...prev]));
+      if (session) {
+        void syncInBackground(syncCommitTransactionAndJars(session.codeHash, tx, [updatedJar]));
+      }
+      showToast(`Transferido de «${fromSub.name}» a «${toSub.name}».`);
+      return;
+    }
+
     const fromJar = jars.find((j) => j.id === payload.fromJarId);
     const toJar = jars.find((j) => j.id === payload.toJarId);
     if (!fromJar || !toJar) return;
 
-    const updatedFrom: Jar = { ...fromJar, balance: roundCents(fromJar.balance - payload.amount) };
-    const updatedTo: Jar = { ...toJar, balance: roundCents(toJar.balance + payload.amount) };
+    const fromSub = payload.fromSubcategoryId
+      ? fromJar.subcategories?.find((s) => s.id === payload.fromSubcategoryId)
+      : undefined;
+    const toSub = payload.toSubcategoryId
+      ? toJar.subcategories?.find((s) => s.id === payload.toSubcategoryId)
+      : undefined;
+
+    const { updatedFrom, updatedTo } = applyCrossJarTransfer(
+      fromJar,
+      toJar,
+      payload.amount,
+      fromSub?.id,
+      toSub?.id
+    );
     const updatedJars = jars.map((j) =>
       j.id === updatedFrom.id ? updatedFrom : j.id === updatedTo.id ? updatedTo : j
     );
@@ -469,6 +560,8 @@ export default function App() {
       fromJarName: fromJar.name,
       toJarId: toJar.id,
       toJarName: toJar.name,
+      ...(fromSub ? { fromSubcategoryId: fromSub.id, fromSubcategoryName: fromSub.name } : {}),
+      ...(toSub ? { toSubcategoryId: toSub.id, toSubcategoryName: toSub.name } : {}),
     };
 
     await commitTransactionAndJars(tx, [updatedFrom, updatedTo]);
@@ -480,36 +573,10 @@ export default function App() {
     showToast('Transferencia realizada.');
   };
 
-  // --- Delete transaction & revert balances ---
+  // --- Delete transaction & revert balances strictly ---
   const handleConfirmDeleteTransaction = async () => {
     if (!txToDelete) return;
-    const touchedJars: Jar[] = [];
-    const nextJars = jars.map((jar) => {
-      if (txToDelete.type === 'income' || txToDelete.type === 'initial') {
-        const alloc = txToDelete.allocations?.find((a) => a.jarId === jar.id);
-        if (alloc) {
-          const updated = { ...jar, balance: roundCents(jar.balance - alloc.amount) };
-          touchedJars.push(updated);
-          return updated;
-        }
-      } else if (txToDelete.type === 'expense' && txToDelete.jarId === jar.id) {
-        const updated = { ...jar, balance: roundCents(jar.balance + txToDelete.amount) };
-        touchedJars.push(updated);
-        return updated;
-      } else if (txToDelete.type === 'transfer') {
-        if (txToDelete.fromJarId === jar.id) {
-          const updated = { ...jar, balance: roundCents(jar.balance + txToDelete.amount) };
-          touchedJars.push(updated);
-          return updated;
-        }
-        if (txToDelete.toJarId === jar.id) {
-          const updated = { ...jar, balance: roundCents(jar.balance - txToDelete.amount) };
-          touchedJars.push(updated);
-          return updated;
-        }
-      }
-      return jar;
-    });
+    const { nextJars, touchedJars } = revertTransactionOnJars(jars, txToDelete);
 
     const deletedId = txToDelete.id;
     await removeTransactionAndRevertJars(deletedId, touchedJars);
@@ -565,12 +632,12 @@ export default function App() {
 
   const handleConfirmImportBackup = async () => {
     if (!pendingBackup) return;
-    const sortedJars = sortJars(pendingBackup.jars);
+    const hydrated = hydrateAllJars(sortJars(pendingBackup.jars));
     const sortedTx = sortTransactions(pendingBackup.transactions);
-    await replaceAllData(sortedJars, sortedTx);
-    setJars(sortedJars);
+    await replaceAllData(hydrated.jars, sortedTx);
+    setJars(hydrated.jars);
     setTransactions(sortedTx);
-    if (session) void syncInBackground(syncReplaceAllData(session.codeHash, sortedJars, sortedTx));
+    if (session) void syncInBackground(syncReplaceAllData(session.codeHash, hydrated.jars, sortedTx));
     setSelectedJarId(null);
     setPendingBackup(null);
     setActiveTab('home');
@@ -733,6 +800,12 @@ export default function App() {
               }}
               onTransfer={() => {
                 setTransferDefaultFromId(selectedJar.id);
+                setTransferDefaultMode('jar');
+                setTransferModalOpen(true);
+              }}
+              onTransferSubcategories={() => {
+                setTransferDefaultFromId(selectedJar.id);
+                setTransferDefaultMode('subcategory');
                 setTransferModalOpen(true);
               }}
               onDeleteTransaction={(tx) => setTxToDelete(tx)}
@@ -757,6 +830,7 @@ export default function App() {
               }}
               onTransfer={() => {
                 setTransferDefaultFromId(undefined);
+                setTransferDefaultMode('jar');
                 setTransferModalOpen(true);
               }}
               onQuickAdd={() => setQuickAddOpen(true)}
@@ -891,7 +965,7 @@ export default function App() {
       <QuickAddSheet
         open={quickAddOpen}
         onClose={() => setQuickAddOpen(false)}
-        canTransfer={jars.length >= 2}
+        canTransfer={jars.length >= 2 || jars.some((j) => (j.subcategories?.length ?? 0) >= 2)}
         onAddIncome={() => {
           setIncomeModalMode('income');
           setIncomeModalOpen(true);
@@ -906,6 +980,7 @@ export default function App() {
         }}
         onTransfer={() => {
           setTransferDefaultFromId(undefined);
+          setTransferDefaultMode(jars.length >= 2 ? 'jar' : 'subcategory');
           setTransferModalOpen(true);
         }}
       />
@@ -946,6 +1021,7 @@ export default function App() {
         onClose={() => setTransferModalOpen(false)}
         jars={jars}
         defaultFromJarId={transferDefaultFromId}
+        defaultMode={transferDefaultMode}
         onConfirm={handleConfirmTransfer}
       />
 

@@ -46,14 +46,19 @@ service cloud.firestore {
     function isValidSubcategoryItem(item) {
       return item is map
         && item.keys().hasAll(['id', 'name', 'percentage'])
-        && item.keys().hasOnly(['id', 'name', 'percentage'])
+        && item.keys().hasOnly(['id', 'name', 'percentage', 'balance'])
         && isValidId(item.id)
         && item.name is string
         && item.name.size() >= 1
         && item.name.size() <= 32
         && item.percentage is number
         && item.percentage >= 0
-        && item.percentage <= 100;
+        && item.percentage <= 100
+        && (!('balance' in item) || (
+          item.balance is number
+          && item.balance >= -1000000000000
+          && item.balance <= 1000000000000
+        ));
     }
 
     function isValidJar(data, jarId) {
@@ -92,10 +97,26 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidSubcategoryAllocationItem(item) {
+      return item is map
+        && item.keys().hasAll(['subcategoryId', 'subcategoryName', 'percentage', 'amount'])
+        && item.keys().hasOnly(['subcategoryId', 'subcategoryName', 'percentage', 'amount'])
+        && isValidId(item.subcategoryId)
+        && item.subcategoryName is string
+        && item.subcategoryName.size() >= 1
+        && item.subcategoryName.size() <= 32
+        && item.percentage is number
+        && item.percentage >= 0
+        && item.percentage <= 100
+        && item.amount is number
+        && item.amount >= 0
+        && item.amount <= 1000000000000;
+    }
+
     function isValidAllocationItem(item) {
       return item is map
         && item.keys().hasAll(['jarId', 'jarName', 'percentage', 'amount'])
-        && item.keys().hasOnly(['jarId', 'jarName', 'percentage', 'amount'])
+        && item.keys().hasOnly(['jarId', 'jarName', 'percentage', 'amount', 'subcategoryAllocations'])
         && isValidId(item.jarId)
         && item.jarName is string
         && item.jarName.size() >= 1
@@ -105,15 +126,21 @@ service cloud.firestore {
         && item.percentage <= 100
         && item.amount is number
         && item.amount >= 0
-        && item.amount <= 1000000000000;
+        && item.amount <= 1000000000000
+        && (!('subcategoryAllocations' in item) || (
+          item.subcategoryAllocations is list
+          && item.subcategoryAllocations.size() <= 20
+          && (item.subcategoryAllocations.size() == 0 || isValidSubcategoryAllocationItem(item.subcategoryAllocations[0]))
+        ));
     }
 
     function isValidTransaction(data, txId) {
       return data.keys().hasAll(['id', 'type', 'amount', 'date', 'description', 'recordedAt', 'createdAt'])
         && data.keys().hasOnly([
           'id', 'type', 'amount', 'date', 'description', 'category',
-          'allocations', 'jarId', 'jarName',
-          'fromJarId', 'fromJarName', 'toJarId', 'toJarName',
+          'allocations', 'jarId', 'jarName', 'subcategoryId', 'subcategoryName',
+          'fromJarId', 'fromJarName', 'fromSubcategoryId', 'fromSubcategoryName',
+          'toJarId', 'toJarName', 'toSubcategoryId', 'toSubcategoryName',
           'recordedAt', 'createdAt'
         ])
         && data.id is string
@@ -131,10 +158,16 @@ service cloud.firestore {
         && (!('category' in data) || (data.category is string && data.category.size() <= 40))
         && (!('jarId' in data) || isValidId(data.jarId))
         && (!('jarName' in data) || (data.jarName is string && data.jarName.size() <= 40))
+        && (!('subcategoryId' in data) || isValidId(data.subcategoryId))
+        && (!('subcategoryName' in data) || (data.subcategoryName is string && data.subcategoryName.size() <= 32))
         && (!('fromJarId' in data) || isValidId(data.fromJarId))
         && (!('fromJarName' in data) || (data.fromJarName is string && data.fromJarName.size() <= 40))
+        && (!('fromSubcategoryId' in data) || isValidId(data.fromSubcategoryId))
+        && (!('fromSubcategoryName' in data) || (data.fromSubcategoryName is string && data.fromSubcategoryName.size() <= 32))
         && (!('toJarId' in data) || isValidId(data.toJarId))
         && (!('toJarName' in data) || (data.toJarName is string && data.toJarName.size() <= 40))
+        && (!('toSubcategoryId' in data) || isValidId(data.toSubcategoryId))
+        && (!('toSubcategoryName' in data) || (data.toSubcategoryName is string && data.toSubcategoryName.size() <= 32))
         && (!('allocations' in data) || (
           data.allocations is list
           && data.allocations.size() <= 50

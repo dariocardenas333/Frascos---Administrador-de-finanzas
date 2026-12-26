@@ -66,7 +66,7 @@
         },
         "subcategories": {
           "type": "array",
-          "description": "Optional bounded list of jar subcategories distributing the jar balance (max 20 items)."
+          "description": "Optional bounded list of independent jar subcategory envelopes with {id, name, percentage, balance} (max 20 items)."
         },
         "createdAt": {
           "type": "string",
@@ -124,6 +124,15 @@
           "type": "string",
           "maxLength": 40
         },
+        "subcategoryId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "subcategoryName": {
+          "type": "string",
+          "maxLength": 32
+        },
         "fromJarId": {
           "type": "string",
           "maxLength": 128,
@@ -133,6 +142,15 @@
           "type": "string",
           "maxLength": 40
         },
+        "fromSubcategoryId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromSubcategoryName": {
+          "type": "string",
+          "maxLength": 32
+        },
         "toJarId": {
           "type": "string",
           "maxLength": 128,
@@ -141,6 +159,15 @@
         "toJarName": {
           "type": "string",
           "maxLength": 40
+        },
+        "toSubcategoryId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "toSubcategoryName": {
+          "type": "string",
+          "maxLength": 32
         },
         "recordedAt": {
           "type": "number"
