@@ -26,8 +26,8 @@ export default defineConfig(() => {
           description:
             'Administración financiera personal basada en el método de los seis frascos, personalizable y con soporte sin conexión.',
           lang: 'es-AR',
-          theme_color: '#0A0C0B',
-          background_color: '#0A0C0B',
+          theme_color: '#0B0D14',
+          background_color: '#0B0D14',
           display: 'standalone',
           orientation: 'portrait',
           start_url: '/',
@@ -56,6 +56,7 @@ export default defineConfig(() => {
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           cleanupOutdatedCaches: true,
+          maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

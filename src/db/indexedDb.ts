@@ -86,6 +86,22 @@ export async function loadInitialData(): Promise<{ jars: Jar[]; transactions: Tr
   return { jars, transactions };
 }
 
+export async function peekLocalData(): Promise<{ jars: Jar[]; transactions: Transaction[] }> {
+  const db = await openDatabase();
+  const readTx = db.transaction([STORE_JARS, STORE_TRANSACTIONS], 'readonly');
+  const jars = await reqToPromise<Jar[]>(readTx.objectStore(STORE_JARS).getAll());
+  const transactions = await reqToPromise<Transaction[]>(
+    readTx.objectStore(STORE_TRANSACTIONS).getAll()
+  );
+  db.close();
+  jars.sort((a, b) => a.order - b.order || a.createdAt - b.createdAt);
+  transactions.sort((a, b) => {
+    if (a.date !== b.date) return b.date.localeCompare(a.date);
+    return b.createdAt - a.createdAt;
+  });
+  return { jars, transactions };
+}
+
 export async function saveJar(jar: Jar): Promise<void> {
   const db = await openDatabase();
   const tx = db.transaction([STORE_JARS], 'readwrite');

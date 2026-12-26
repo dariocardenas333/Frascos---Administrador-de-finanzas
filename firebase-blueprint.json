@@ -1,0 +1,166 @@
+{
+  "entities": {
+    "Account": {
+      "title": "Account",
+      "description": "User finance account keyed by the SHA-256 hash of a high-entropy secret recovery code.",
+      "type": "object",
+      "properties": {
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 30,
+          "description": "Display username chosen by the user."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the account was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the account metadata was last updated."
+        }
+      },
+      "required": ["username", "createdAt", "updatedAt"]
+    },
+    "Jar": {
+      "title": "Jar",
+      "description": "A customizable money jar belonging to an account.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "icon": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9\\-]+$"
+        },
+        "color": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 9,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "percentage": {
+          "type": "number"
+        },
+        "balance": {
+          "type": "number"
+        },
+        "order": {
+          "type": "number"
+        },
+        "recordedAt": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "name", "icon", "color", "percentage", "balance", "order", "recordedAt", "createdAt", "updatedAt"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Income, initial balance, expense, or jar transfer record.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["income", "expense", "transfer", "initial"]
+        },
+        "amount": {
+          "type": "number"
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "allocations": {
+          "type": "array",
+          "description": "Bounded list of per-jar allocation maps (max 50 items)."
+        },
+        "jarId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "jarName": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "fromJarId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromJarName": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "toJarId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "toJarName": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "recordedAt": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "type", "amount", "date", "description", "recordedAt", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/accounts/{codeHash}": {
+      "schema": { "$ref": "#/entities/Account" },
+      "description": "Account metadata document keyed by SHA-256 hash of the user's secret recovery code. Listing is forbidden."
+    },
+    "/accounts/{codeHash}/jars/{jarId}": {
+      "schema": { "$ref": "#/entities/Jar" },
+      "description": "User-created money jars scoped strictly to their account's secret codeHash."
+    },
+    "/accounts/{codeHash}/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/Transaction" },
+      "description": "Financial movements scoped strictly to their account's secret codeHash."
+    }
+  }
+}

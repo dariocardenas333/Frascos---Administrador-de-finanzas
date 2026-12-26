@@ -15,17 +15,28 @@ import { OfflineBanner } from './components/OfflineBanner';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { QuickAddSheet } from './components/QuickAddSheet';
 import { TransferModal } from './components/TransferModal';
+import { WelcomeScreen } from './components/WelcomeScreen';
 import { createClassicStarterJars } from './constants/jars';
 import {
   commitTransactionAndJars,
   deleteJarById,
-  loadInitialData,
+  peekLocalData,
   removeTransactionAndRevertJars,
   replaceAllData,
   saveAllJars,
   saveJar,
   validateBackupPayload,
 } from './db/indexedDb';
+import {
+  createCloudAccount,
+  fetchCloudAccount,
+  syncCommitTransactionAndJars,
+  syncDeleteJar,
+  syncDeleteTransactionAndRevertJars,
+  syncReplaceAllData,
+  syncSaveAllJars,
+  syncSaveJar,
+} from './firebase/cloudSync';
 import { HistoryScreen } from './screens/HistoryScreen';
 import { HomeScreen } from './screens/HomeScreen';
 import { JarDetailScreen } from './screens/JarDetailScreen';
@@ -40,6 +51,14 @@ import type {
   Transaction,
 } from './types';
 import { createId, getTodayISO, roundCents } from './utils/format';
+import {
+  type AccountSession,
+  clearSession,
+  generateRecoveryCode,
+  hashRecoveryCode,
+  loadSavedSession,
+  saveSession,
+} from './utils/recoveryCode';
 
 function sortTransactions(list: Transaction[]): Transaction[] {
   return [...list].sort((a, b) => {
@@ -54,7 +73,15 @@ function sortJars(list: Jar[]): Jar[] {
 
 function JarNavIcon({ className }: { className?: string }) {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className={className}>
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+    >
       <path d="M8 4h8" />
       <path d="M9 4v2.5c-2 .8-3 2.5-3 4.8V17a4 4 0 0 0 4 4h4a4 4 0 0 0 4-4v-5.7c0-2.3-1-4-3-4.8V4" />
       <path d="M7.5 14h9" />
@@ -70,6 +97,11 @@ const NAV_ITEMS: { id: AppTab; label: string; icon: React.ComponentType<{ classN
 ];
 
 export default function App() {
+  const [session, setSession] = useState<AccountSession | null>(() => loadSavedSession());
+  const [awaitingCodeAck, setAwaitingCodeAck] = useState(false);
+  const [existingLocalCount, setExistingLocalCount] = useState(0);
+  const [syncing, setSyncing] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [jars, setJars] = useState<Jar[]>([]);
@@ -97,32 +129,169 @@ export default function App() {
   const [pendingBackup, setPendingBackup] = useState<BackupPayload | null>(null);
   const [confirmLoadClassic, setConfirmLoadClassic] = useState(false);
   const [confirmResetAll, setConfirmResetAll] = useState(false);
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
 
   const showToast = (message: string) => {
     setToast(message);
     window.setTimeout(() => {
       setToast((prev) => (prev === message ? null : prev));
-    }, 2600);
+    }, 2800);
   };
 
+  // Initial boot: inspect local IndexedDB, and if a session is active, refresh from Firestore
   useEffect(() => {
     let active = true;
-    loadInitialData()
-      .then((data) => {
+
+    async function boot() {
+      try {
+        const local = await peekLocalData();
         if (!active) return;
-        setJars(data.jars);
-        setTransactions(data.transactions);
+        setExistingLocalCount(local.jars.length + local.transactions.length);
+
+        if (!session) {
+          setLoading(false);
+          return;
+        }
+
+        // Paint instantly from local IndexedDB cache
+        setJars(local.jars);
+        setTransactions(local.transactions);
         setLoading(false);
-      })
-      .catch((err) => {
+
+        // Background pull from Firestore if online
+        if (navigator.onLine) {
+          setSyncing(true);
+          try {
+            const remote = await fetchCloudAccount(session.codeHash);
+            if (!active) return;
+            if (remote) {
+              setJars(remote.jars);
+              setTransactions(remote.transactions);
+              await replaceAllData(remote.jars, remote.transactions);
+              if (remote.username !== session.username) {
+                const updatedSession = { ...session, username: remote.username };
+                saveSession(updatedSession);
+                setSession(updatedSession);
+              }
+            }
+          } catch {
+            // Silently fall back to local cache when temporarily unreachable
+          } finally {
+            if (active) setSyncing(false);
+          }
+        }
+      } catch (err) {
         if (!active) return;
-        setLoadError(err instanceof Error ? err.message : 'Error al cargar los datos locales.');
+        setLoadError(err instanceof Error ? err.message : 'Error al cargar los datos.');
         setLoading(false);
-      });
+      }
+    }
+
+    void boot();
     return () => {
       active = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const syncInBackground = async (task: Promise<void>) => {
+    if (!session) return;
+    setSyncing(true);
+    try {
+      await task;
+    } catch {
+      showToast('Guardado localmente. Se sincronizará cuando vuelva la conexión.');
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  // --- Account onboarding & recovery ---
+  const handleCreateAccount = async (username: string, migrateLocal: boolean) => {
+    const code = generateRecoveryCode();
+    const codeHash = await hashRecoveryCode(code);
+
+    let initialJars: Jar[] = [];
+    let initialTransactions: Transaction[] = [];
+
+    if (migrateLocal) {
+      const local = await peekLocalData();
+      initialJars = local.jars.length > 0 ? local.jars : createClassicStarterJars();
+      initialTransactions = local.transactions;
+    } else {
+      initialJars = createClassicStarterJars();
+      initialTransactions = [];
+    }
+
+    await createCloudAccount(codeHash, username, initialJars, initialTransactions);
+    await replaceAllData(initialJars, initialTransactions);
+
+    const nextSession: AccountSession = { username, code, codeHash };
+    saveSession(nextSession);
+    setSession(nextSession);
+    setJars(sortJars(initialJars));
+    setTransactions(sortTransactions(initialTransactions));
+    setAwaitingCodeAck(true);
+
+    return { username, code };
+  };
+
+  const handleRecoverAccount = async (normalizedCode: string) => {
+    const codeHash = await hashRecoveryCode(normalizedCode);
+    const remote = await fetchCloudAccount(codeHash);
+    if (!remote) {
+      throw new Error('ACCOUNT_NOT_FOUND');
+    }
+
+    await replaceAllData(remote.jars, remote.transactions);
+    const recoveredSession: AccountSession = {
+      username: remote.username,
+      code: normalizedCode,
+      codeHash,
+    };
+    saveSession(recoveredSession);
+    setSession(recoveredSession);
+    setJars(remote.jars);
+    setTransactions(remote.transactions);
+    setActiveTab('home');
+    setSelectedJarId(null);
+    setAwaitingCodeAck(false);
+    showToast(`¡Bienvenido de nuevo, ${remote.username}!`);
+  };
+
+  const handleSyncNow = async () => {
+    if (!session) return;
+    setSyncing(true);
+    try {
+      const remote = await fetchCloudAccount(session.codeHash);
+      if (remote) {
+        setJars(remote.jars);
+        setTransactions(remote.transactions);
+        await replaceAllData(remote.jars, remote.transactions);
+        showToast('Cuenta sincronizada con la nube.');
+      } else {
+        showToast('No se encontró la cuenta en la nube.');
+      }
+    } catch {
+      showToast('No se pudo sincronizar. Verificá tu conexión.');
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleConfirmSignOut = async () => {
+    clearSession();
+    await replaceAllData([], []);
+    setSession(null);
+    setAwaitingCodeAck(false);
+    setExistingLocalCount(0);
+    setJars([]);
+    setTransactions([]);
+    setSelectedJarId(null);
+    setActiveTab('home');
+    setConfirmSignOut(false);
+    showToast('Sesión cerrada.');
+  };
 
   const selectedJar = useMemo(
     () => (selectedJarId ? jars.find((j) => j.id === selectedJarId) ?? null : null),
@@ -145,6 +314,7 @@ export default function App() {
       const updated: Jar = { ...target, ...data };
       await saveJar(updated);
       setJars((prev) => sortJars(prev.map((j) => (j.id === existingId ? updated : j))));
+      if (session) void syncInBackground(syncSaveJar(session.codeHash, updated, false));
       showToast(`Frasco «${data.name}» actualizado.`);
     } else {
       const maxOrder = jars.reduce((acc, j) => Math.max(acc, j.order), -1);
@@ -160,16 +330,20 @@ export default function App() {
       };
       await saveJar(created);
       setJars((prev) => sortJars([...prev, created]));
+      if (session) void syncInBackground(syncSaveJar(session.codeHash, created, true));
       showToast(`Frasco «${data.name}» creado.`);
     }
   };
 
   const handleConfirmDeleteJar = async () => {
     if (!jarToDelete) return;
-    await deleteJarById(jarToDelete.id);
-    setJars((prev) => prev.filter((j) => j.id !== jarToDelete.id));
-    if (selectedJarId === jarToDelete.id) setSelectedJarId(null);
-    showToast(`Frasco «${jarToDelete.name}» eliminado.`);
+    const deletedId = jarToDelete.id;
+    const deletedName = jarToDelete.name;
+    await deleteJarById(deletedId);
+    setJars((prev) => prev.filter((j) => j.id !== deletedId));
+    if (selectedJarId === deletedId) setSelectedJarId(null);
+    if (session) void syncInBackground(syncDeleteJar(session.codeHash, deletedId));
+    showToast(`Frasco «${deletedName}» eliminado.`);
     setJarToDelete(null);
   };
 
@@ -208,6 +382,7 @@ export default function App() {
     await commitTransactionAndJars(tx, updatedJars);
     setJars(sortJars(updatedJars));
     setTransactions((prev) => sortTransactions([tx, ...prev]));
+    if (session) void syncInBackground(syncCommitTransactionAndJars(session.codeHash, tx, updatedJars));
     showToast(
       payload.mode === 'initial'
         ? 'Dinero actual distribuido entre tus frascos.'
@@ -246,6 +421,7 @@ export default function App() {
     await commitTransactionAndJars(tx, [updatedJar]);
     setJars(sortJars(updatedJars));
     setTransactions((prev) => sortTransactions([tx, ...prev]));
+    if (session) void syncInBackground(syncCommitTransactionAndJars(session.codeHash, tx, [updatedJar]));
     showToast(`Gasto descontado de «${targetJar.name}».`);
   };
 
@@ -283,6 +459,9 @@ export default function App() {
     await commitTransactionAndJars(tx, [updatedFrom, updatedTo]);
     setJars(sortJars(updatedJars));
     setTransactions((prev) => sortTransactions([tx, ...prev]));
+    if (session) {
+      void syncInBackground(syncCommitTransactionAndJars(session.codeHash, tx, [updatedFrom, updatedTo]));
+    }
     showToast('Transferencia realizada.');
   };
 
@@ -317,9 +496,13 @@ export default function App() {
       return jar;
     });
 
-    await removeTransactionAndRevertJars(txToDelete.id, touchedJars);
+    const deletedId = txToDelete.id;
+    await removeTransactionAndRevertJars(deletedId, touchedJars);
     setJars(sortJars(nextJars));
-    setTransactions((prev) => prev.filter((t) => t.id !== txToDelete.id));
+    setTransactions((prev) => prev.filter((t) => t.id !== deletedId));
+    if (session) {
+      void syncInBackground(syncDeleteTransactionAndRevertJars(session.codeHash, deletedId, touchedJars));
+    }
     showToast('Movimiento eliminado y saldos actualizados.');
     setTxToDelete(null);
   };
@@ -332,6 +515,7 @@ export default function App() {
     }));
     await saveAllJars(updatedJars);
     setJars(sortJars(updatedJars));
+    if (session) void syncInBackground(syncSaveAllJars(session.codeHash, updatedJars));
     showToast('Distribución habitual actualizada.');
   };
 
@@ -371,6 +555,7 @@ export default function App() {
     await replaceAllData(sortedJars, sortedTx);
     setJars(sortedJars);
     setTransactions(sortedTx);
+    if (session) void syncInBackground(syncReplaceAllData(session.codeHash, sortedJars, sortedTx));
     setSelectedJarId(null);
     setPendingBackup(null);
     setActiveTab('home');
@@ -382,6 +567,7 @@ export default function App() {
     await replaceAllData(classic, []);
     setJars(classic);
     setTransactions([]);
+    if (session) void syncInBackground(syncReplaceAllData(session.codeHash, classic, []));
     setSelectedJarId(null);
     setConfirmLoadClassic(false);
     setActiveTab('home');
@@ -392,6 +578,7 @@ export default function App() {
     await replaceAllData([], []);
     setJars([]);
     setTransactions([]);
+    if (session) void syncInBackground(syncReplaceAllData(session.codeHash, [], []));
     setSelectedJarId(null);
     setConfirmResetAll(false);
     setActiveTab('home');
@@ -403,6 +590,25 @@ export default function App() {
     setSelectedJarId(null);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
+
+  // Show Welcome / Start Screen when signed out OR waiting for user to acknowledge their new recovery code
+  if (!loading && (!session || awaitingCodeAck)) {
+    return (
+      <>
+        <OfflineBanner />
+        <WelcomeScreen
+          existingLocalCount={existingLocalCount}
+          onCreateAccount={handleCreateAccount}
+          onRecoverAccount={handleRecoverAccount}
+          onEnterApp={() => {
+            setAwaitingCodeAck(false);
+            setActiveTab('home');
+            setSelectedJarId(null);
+          }}
+        />
+      </>
+    );
+  }
 
   return (
     <div className="min-h-dvh bg-[#0B0D14] text-[#F2F4F8] flex flex-col lg:flex-row">
@@ -484,10 +690,10 @@ export default function App() {
           {loading ? (
             <div className="space-y-4 animate-pulse">
               <div className="h-36 rounded-2xl bg-white/[0.04]" />
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3.5">
-                <div className="h-36 rounded-2xl bg-white/[0.04]" />
-                <div className="h-36 rounded-2xl bg-white/[0.04]" />
-                <div className="h-36 rounded-2xl bg-white/[0.04]" />
+              <div className="grid grid-cols-2 md:grid-cols-3 gap-3.5">
+                <div className="h-44 rounded-2xl bg-white/[0.04]" />
+                <div className="h-44 rounded-2xl bg-white/[0.04]" />
+                <div className="h-44 rounded-2xl bg-white/[0.04]" />
               </div>
             </div>
           ) : loadError ? (
@@ -518,6 +724,7 @@ export default function App() {
             />
           ) : activeTab === 'home' ? (
             <HomeScreen
+              username={session?.username}
               jars={jars}
               transactions={transactions}
               onAddIncome={() => {
@@ -565,6 +772,10 @@ export default function App() {
             <StatsScreen jars={jars} transactions={transactions} />
           ) : (
             <SettingsScreen
+              session={session}
+              syncing={syncing}
+              onSyncNow={() => void handleSyncNow()}
+              onSignOut={() => setConfirmSignOut(true)}
               jars={jars}
               onSaveDistribution={handleSaveDistribution}
               onExportBackup={handleExportBackup}
@@ -586,7 +797,7 @@ export default function App() {
         </main>
       </div>
 
-      {/* Mobile Fixed Bottom Navigation Bar matching attached mockup: 5 items with center '+ Añadir' */}
+      {/* Mobile Fixed Bottom Navigation Bar matching attached mockup */}
       <nav
         aria-label="Navegación inferior"
         className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-[#0F121B]/95 backdrop-blur-md border-t border-white/8 pb-safe"
@@ -619,7 +830,6 @@ export default function App() {
             );
           })}
 
-          {/* Center Quick Add button */}
           <button
             type="button"
             onClick={() => setQuickAddOpen(true)}
@@ -779,18 +989,28 @@ export default function App() {
       <ConfirmDialog
         open={confirmResetAll}
         title="Borrar todos los datos"
-        description="Esta acción eliminará todos tus frascos, saldos e historial de este dispositivo. Te recomendamos exportar un respaldo JSON antes."
+        description="Esta acción eliminará todos tus frascos, saldos e historial de esta cuenta. Te recomendamos exportar un respaldo JSON antes."
         confirmLabel="Borrar todo"
         variant="danger"
         onConfirm={() => void handleConfirmResetAll()}
         onCancel={() => setConfirmResetAll(false)}
       />
 
+      <ConfirmDialog
+        open={confirmSignOut}
+        title="Cerrar sesión"
+        description="Antes de salir, asegurate de haber guardado tu código de recuperación. Lo vas a necesitar en «Tengo un código» para volver a abrir tu cuenta desde este u otro dispositivo."
+        confirmLabel="Cerrar sesión"
+        variant="warning"
+        onConfirm={() => void handleConfirmSignOut()}
+        onCancel={() => setConfirmSignOut(false)}
+      />
+
       {/* Transient toast notification */}
       {toast && (
         <div
           role="status"
-          className="fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-[#171C19] border border-emerald-500/30 text-sm font-medium text-[#F1F5F3] shadow-xl shadow-black/50 whitespace-nowrap animate-fade-in"
+          className="fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-[#171B2A] border border-indigo-400/30 text-sm font-medium text-[#F2F4F8] shadow-xl shadow-black/50 whitespace-nowrap animate-fade-in"
         >
           {toast}
         </div>

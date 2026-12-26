@@ -15,6 +15,7 @@ import { formatARS, formatPercent, roundCents, roundPct } from '../utils/format'
 import { AddJarVisual, JarVisual } from '../components/JarVisual';
 
 interface HomeScreenProps {
+  username?: string;
   jars: Jar[];
   transactions: Transaction[];
   onAddIncome: () => void;
@@ -51,6 +52,7 @@ function getMonthLabel(yearMonth: string): string {
 }
 
 export function HomeScreen({
+  username,
   jars,
   transactions,
   onAddIncome,
@@ -121,11 +123,18 @@ export function HomeScreen({
 
   return (
     <div className="space-y-5 relative">
-      {/* Header Row matching mockup: "Mis Frascos" + Period selector */}
-      <div className="flex items-center justify-between gap-3">
-        <h1 className="text-2xl sm:text-[28px] font-bold text-[#F2F4F8] tracking-tight">
-          Mis Frascos
-        </h1>
+      {/* Header Row matching mockup: greeting + "Mis Frascos" + Period selector */}
+      <div className="flex items-end justify-between gap-3">
+        <div className="min-w-0">
+          {username && (
+            <p className="text-xs sm:text-sm font-medium text-[#98A0B3] truncate mb-0.5">
+              Hola, {username}
+            </p>
+          )}
+          <h1 className="text-2xl sm:text-[28px] font-bold text-[#F2F4F8] tracking-tight">
+            Mis Frascos
+          </h1>
+        </div>
 
         <div className="relative shrink-0">
           <select
